@@ -1,0 +1,22 @@
+[project]
+name = "trading-agent"
+version = "0.1.0"
+description = "Autonomous AI trading bot connecting Claude to Alpaca Markets"
+requires-python = ">=3.11"
+dependencies = [
+    "alpaca-py>=0.35.0",
+    "python-dotenv>=1.0.0",
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
