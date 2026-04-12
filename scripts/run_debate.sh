@@ -149,6 +149,62 @@ else:
 " >> "$LOG_FILE" 2>&1
 }
 
+# ─── Pre-check: Kill switch early exit ─────────────────────────────────────────
+
+KILL_SWITCH_FILE="$STATE_DIR/kill_switch.json"
+if [ -f "$KILL_SWITCH_FILE" ]; then
+    KS_ACTIVE=$(python -c "
+import json
+data = json.load(open('$KILL_SWITCH_FILE'))
+print(data.get('active', False))
+" 2>/dev/null || echo "False")
+
+    if [ "$KS_ACTIVE" = "True" ]; then
+        KS_REASON=$(python -c "import json; print(json.load(open('$KILL_SWITCH_FILE')).get('reason','unknown'))" 2>/dev/null || echo "unknown")
+        KS_ACTIVATED=$(python -c "import json; print(json.load(open('$KILL_SWITCH_FILE')).get('activated_at',''))" 2>/dev/null || echo "")
+
+        # Check how old the kill switch is — only attempt recovery probe after 1 hour
+        SHOULD_PROBE=$(python -c "
+from datetime import datetime, timezone
+activated = '$KS_ACTIVATED'
+if not activated:
+    print('no')
+else:
+    try:
+        t = datetime.fromisoformat(activated.replace('Z', '+00:00'))
+        age_hours = (datetime.now(timezone.utc) - t).total_seconds() / 3600
+        print('yes' if age_hours >= 1 else 'no')
+    except:
+        print('yes')
+" 2>/dev/null || echo "yes")
+
+        if [ "$SHOULD_PROBE" = "no" ]; then
+            log "Kill switch active (${KS_REASON}), activated < 1 hour ago — skipping cycle"
+            emit_telemetry "skipped" "Kill switch active, backoff" \
+                "{\"reason\": \"$KS_REASON\", \"mode\": \"$DEBATE_MODE\"}"
+            exit 0
+        fi
+
+        # Recovery probe: try a lightweight Sage ping (1 turn, 30s timeout)
+        log "Kill switch active (${KS_REASON}) — attempting recovery probe..."
+        if echo "Reply with OK" | timeout 30 claude -p --model opus --max-turns 1 > /dev/null 2>> "$LOG_FILE"; then
+            log "Recovery probe succeeded — clearing kill switch"
+            rm -f "$KILL_SWITCH_FILE"
+            emit_telemetry "recovered" "Kill switch cleared after recovery probe" \
+                "{\"reason\": \"$KS_REASON\", \"mode\": \"$DEBATE_MODE\"}"
+            if [ -f "$HOME/.openclaw/workspace/scripts/notify.sh" ]; then
+                bash "$HOME/.openclaw/workspace/scripts/notify.sh" \
+                    "Trading kill switch cleared — Opus is back online" 2>/dev/null || true
+            fi
+        else
+            log "Recovery probe failed — kill switch remains active, skipping cycle"
+            emit_telemetry "skipped" "Kill switch active, recovery probe failed" \
+                "{\"reason\": \"$KS_REASON\", \"mode\": \"$DEBATE_MODE\"}"
+            exit 0
+        fi
+    fi
+fi
+
 # ─── Stage 0: Hermes Guard (BEFORE everything else) ───────────────────────────
 
 log "Stage 0/8: Running Hermes guard..."
