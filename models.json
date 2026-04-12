@@ -1,0 +1,9 @@
+{
+  "scout": [
+    {"model": "gpt-5.4", "via": "scout"},
+    {"model": "gemini-3-pro", "via": "scout"}
+  ],
+  "sage": [
+    {"model": "opus", "via": "claude-cli"}
+  ]
+}

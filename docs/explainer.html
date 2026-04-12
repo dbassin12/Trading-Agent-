@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Trading Agent — How It Works</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --bg: #0f1117;
+    --card: #1a1d27;
+    --border: #2a2d3a;
+    --text: #e1e4ed;
+    --muted: #8b8fa3;
+    --accent: #6c63ff;
+    --green: #22c55e;
+    --red: #ef4444;
+    --orange: #f59e0b;
+    --blue: #3b82f6;
+    --pink: #ec4899;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.7;
+    padding-bottom: 100px;
+  }
+
+  /* TTS Controls */
+  #tts-bar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: #12141c;
+    border-top: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    z-index: 100;
+    backdrop-filter: blur(12px);
+  }
+  #tts-bar button {
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 16px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+    transition: all 0.2s;
+    white-space: nowrap;
+  }
+  #tts-bar button:hover { filter: brightness(1.15); }
+  #tts-bar button.stop { background: var(--red); }
+  #tts-bar button.paused { background: var(--orange); }
+  #tts-bar .progress {
+    flex: 1;
+    height: 4px;
+    background: var(--border);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  #tts-bar .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    width: 0%;
+    transition: width 0.3s;
+    border-radius: 4px;
+  }
+  #tts-bar .section-label {
+    color: var(--muted);
+    font-size: 13px;
+    min-width: 180px;
+    text-align: right;
+  }
+  #tts-bar select {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+  #tts-bar .speed-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  #tts-bar .speed-controls button {
+    background: var(--card);
+    border: 1px solid var(--border);
+    padding: 6px 10px;
+    font-size: 12px;
+    min-width: 32px;
+  }
+  #tts-bar .speed-label {
+    color: var(--muted);
+    font-size: 12px;
+    min-width: 40px;
+    text-align: center;
+  }
+
+  /* Currently speaking highlight */
+  .speaking {
+    background: rgba(108, 99, 255, 0.08) !important;
+    border-left: 3px solid var(--accent) !important;
+    padding-left: 16px;
+    transition: all 0.3s;
+  }
+
+  /* Hero */
+  .hero {
+    text-align: center;
+    padding: 80px 24px 60px;
+    max-width: 800px;
+    margin: 0 auto;
+  }
+  .hero h1 {
+    font-size: 48px;
+    font-weight: 800;
+    background: linear-gradient(135deg, var(--accent), var(--pink));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-bottom: 16px;
+  }
+  .hero .subtitle {
+    font-size: 20px;
+    color: var(--muted);
+    max-width: 600px;
+    margin: 0 auto;
+  }
+
+  /* Section */
+  .section {
+    max-width: 800px;
+    margin: 0 auto 48px;
+    padding: 0 24px;
+  }
+  .section h2 {
+    font-size: 28px;
+    font-weight: 700;
+    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .section h2 .num {
+    background: var(--accent);
+    color: white;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+
+  /* Cards */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 28px;
+    margin-bottom: 20px;
+  }
+  .card h3 {
+    font-size: 18px;
+    font-weight: 600;
+    margin-bottom: 12px;
+  }
+  .card p, .card li {
+    color: var(--muted);
+    font-size: 15px;
+  }
+  .card ul {
+    list-style: none;
+    padding: 0;
+  }
+  .card li {
+    padding: 6px 0;
+    padding-left: 20px;
+    position: relative;
+  }
+  .card li::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 14px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  /* Agent cards */
+  .agents {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  @media (max-width: 600px) { .agents { grid-template-columns: 1fr; } }
+  .agent-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px;
+    text-align: center;
+  }
+  .agent-card .emoji { font-size: 48px; margin-bottom: 12px; }
+  .agent-card h3 { margin-bottom: 4px; }
+  .agent-card .model {
+    font-size: 13px;
+    color: var(--accent);
+    font-weight: 600;
+    margin-bottom: 8px;
+  }
+  .agent-card p { color: var(--muted); font-size: 14px; }
+
+  /* Flow diagram */
+  .flow {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+    margin: 24px 0;
+  }
+  .flow-step {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 24px;
+    text-align: center;
+    width: 100%;
+    max-width: 500px;
+  }
+  .flow-step .label {
+    font-weight: 600;
+    font-size: 15px;
+  }
+  .flow-step .desc {
+    color: var(--muted);
+    font-size: 13px;
+    margin-top: 4px;
+  }
+  .flow-arrow {
+    font-size: 24px;
+    color: var(--muted);
+    padding: 4px 0;
+  }
+
+  /* Decision matrix */
+  .matrix {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 16px 0;
+    font-size: 14px;
+  }
+  .matrix th, .matrix td {
+    padding: 12px 16px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+  }
+  .matrix th {
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .matrix .trade { color: var(--green); font-weight: 600; }
+  .matrix .hold { color: var(--orange); font-weight: 600; }
+  .matrix .blocked { color: var(--red); font-weight: 600; }
+
+  /* Callout */
+  .callout {
+    background: rgba(108, 99, 255, 0.08);
+    border: 1px solid rgba(108, 99, 255, 0.2);
+    border-radius: 12px;
+    padding: 20px 24px;
+    margin: 20px 0;
+  }
+  .callout.warn {
+    background: rgba(245, 158, 11, 0.08);
+    border-color: rgba(245, 158, 11, 0.2);
+  }
+  .callout.green {
+    background: rgba(34, 197, 94, 0.08);
+    border-color: rgba(34, 197, 94, 0.2);
+  }
+  .callout strong { color: var(--text); }
+  .callout p { color: var(--muted); font-size: 14px; margin-top: 6px; }
+
+  /* Layers viz */
+  .layers {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 20px 0;
+  }
+  .layer {
+    border-radius: 14px;
+    padding: 20px 24px;
+    border: 1px solid;
+  }
+  .layer-3 { background: rgba(236, 72, 153, 0.06); border-color: rgba(236, 72, 153, 0.2); }
+  .layer-2 { background: rgba(245, 158, 11, 0.06); border-color: rgba(245, 158, 11, 0.2); }
+  .layer-1 { background: rgba(59, 130, 246, 0.06); border-color: rgba(59, 130, 246, 0.2); }
+  .layer .layer-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+  .layer-3 .layer-label { color: var(--pink); }
+  .layer-2 .layer-label { color: var(--orange); }
+  .layer-1 .layer-label { color: var(--blue); }
+  .layer h4 { font-size: 16px; margin-bottom: 4px; }
+  .layer p { color: var(--muted); font-size: 14px; }
+
+  /* Risk bars */
+  .risk-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .risk-item:last-child { border-bottom: none; }
+  .risk-pct {
+    font-size: 20px;
+    font-weight: 700;
+    min-width: 60px;
+    text-align: right;
+  }
+  .risk-label { font-size: 14px; }
+  .risk-desc { color: var(--muted); font-size: 13px; }
+
+  /* TOC */
+  .toc {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px 28px;
+    margin: 0 auto 48px;
+    max-width: 800px;
+  }
+  .toc h3 { font-size: 14px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin-bottom: 12px; }
+  .toc a {
+    display: block;
+    color: var(--text);
+    text-decoration: none;
+    padding: 6px 0;
+    font-size: 15px;
+    transition: color 0.2s;
+  }
+  .toc a:hover { color: var(--accent); }
+  .toc a .num-ref {
+    color: var(--accent);
+    font-weight: 600;
+    margin-right: 8px;
+  }
+</style>
+</head>
+<body>
+
+<!-- Hero -->
+<div class="hero" data-tts-section="Introduction">
+  <h1>Trading Agent</h1>
+  <p class="subtitle">An autonomous trading bot where two AIs debate every trade, a third AI coaches them to improve, and Python guardrails make sure nothing blows up.</p>
+</div>
+
+<!-- TOC -->
+<div class="toc" style="margin-left: 24px; margin-right: 24px;">
+  <h3>What We'll Cover</h3>
+  <a href="#big-picture"><span class="num-ref">1</span> The Big Picture — Three Layers</a>
+  <a href="#debate"><span class="num-ref">2</span> The Debate — How Scout and Sage Argue</a>
+  <a href="#consensus"><span class="num-ref">3</span> The Consensus — How Decisions Get Made</a>
+  <a href="#risk"><span class="num-ref">4</span> Risk Management — What Stops It From Losing Everything</a>
+  <a href="#hermes"><span class="num-ref">5</span> Hermes Coaching — How the System Learns</a>
+  <a href="#resilience"><span class="num-ref">6</span> Provider Resilience — What If an AI Goes Down?</a>
+  <a href="#data-flow"><span class="num-ref">7</span> The Full Pipeline — Step by Step</a>
+  <a href="#cost"><span class="num-ref">8</span> Cost — How This Runs for $0/Day</a>
+</div>
+
+<!-- 1. Big Picture -->
+<div class="section" id="big-picture" data-tts-section="The Big Picture">
+  <h2><span class="num">1</span> The Big Picture</h2>
+
+  <div class="card" data-tts="The system has three completely separate layers. Think of it like a sports team. Layer one is the players on the field: Scout and Sage, two AI models that debate whether to buy, sell, or hold stocks. They're the brains. Layer two is the rulebook: Python code that enforces hard limits like 'never risk more than 10% on one trade' and 'if we lose 3% today, stop trading.' No intelligence here, just boring rules. Layer three is the coach: Hermes, another AI that watches game tape (past debate results), spots patterns, and writes coaching notes that get injected into the next game. Over time, the players get better because the coach's notes are sharper.">
+    <p>The system has three completely separate layers. Think of it like a sports team.</p>
+
+    <div class="layers">
+      <div class="layer layer-3">
+        <div class="layer-label">Layer 3 — The Coach</div>
+        <h4>Hermes (Claude Opus framework agent)</h4>
+        <p>Watches past debates, spots patterns, writes coaching notes. Makes the debaters sharper over time. This is where "learning" happens — through better prompts, not through ML training.</p>
+      </div>
+      <div class="layer layer-2">
+        <div class="layer-label">Layer 2 — The Rulebook</div>
+        <h4>Python Guardrails (consensus, risk, kill switch)</h4>
+        <p>Boring if/else code. "Did they agree? Is confidence high enough? Is the kill switch on?" No AI here. Deterministic and debuggable on purpose.</p>
+      </div>
+      <div class="layer layer-1">
+        <div class="layer-label">Layer 1 — The Players</div>
+        <h4>Scout (GPT-5.4) + Sage (Claude Opus)</h4>
+        <p>Two AI models that debate every trade. Scout analyzes, Sage critiques, Scout rebuts. This is where actual market intelligence lives.</p>
+      </div>
+    </div>
+
+    <div class="callout">
+      <strong>Why three layers?</strong>
+      <p>If you collapse them, you can't debug anything. When a trade loses money, you need to ask: "Was the AI reasoning bad? (Layer 1) Did the guardrails miss something? (Layer 2) Or was the coaching making things worse? (Layer 3)" Separate layers = separate answers.</p>
+    </div>
+  </div>
+</div>
+
+<!-- 2. The Debate -->
+<div class="section" id="debate" data-tts-section="The Debate">
+  <h2><span class="num">2</span> The Debate</h2>
+
+  <div class="card" data-tts="Three times a day during market hours, Scout and Sage have a structured debate about what to do. Here's how it works. Step one: Scout goes first. He's a GPT-5.4 model acting as a senior quantitative analyst. He reads today's market data, which includes stock prices, volume, and technical indicators like RSI and MACD. He gets up to 5 turns to think it through, not just one shot. He can use tools to pull additional data. He outputs his verdict: buy, sell, or hold, which stock, how confident he is from 0 to 1, and his detailed reasoning.">
+    <p>Three times a day during market hours, Scout and Sage have a structured debate about what to do.</p>
+  </div>
+
+  <div class="agents">
+    <div class="agent-card" data-tts="Scout is the analyst, powered by GPT-5.4. He goes first, reads market data and technical indicators, and forms a thesis. He's optimistic by nature, always looking for opportunities.">
+      <div class="emoji">&#129504;</div>
+      <h3>Scout</h3>
+      <div class="model">GPT-5.4</div>
+      <p>The analyst. Reads market data, forms a thesis. Goes first.</p>
+    </div>
+    <div class="agent-card" data-tts="Sage is the critic, powered by Claude Opus. He reads Scout's full analysis and pokes holes in it. He's the contrarian who identifies risks Scout missed. But he's honest — if Scout is right, he says so.">
+      <div class="emoji">&#129489;&#8205;&#9878;&#65039;</div>
+      <h3>Sage</h3>
+      <div class="model">Claude Opus</div>
+      <p>The critic. Reads Scout's work, identifies risks and weak spots.</p>
+    </div>
+  </div>
+
+  <div class="card" data-tts="The debate has three rounds. Round one: Scout analyzes. He gets the market data and technical indicators, takes up to 5 turns of reasoning, and outputs a JSON verdict. Round two: Sage critiques. He reads Scout's full reasoning transcript, not just the summary, and identifies weak assumptions, overlooked risks, and logical gaps. He also outputs his own independent verdict. Round three: Scout rebuts. He reads Sage's critique, decides which points are valid, and either updates his position or defends it with more evidence. This final position is what goes to the consensus algorithm.">
+    <h3>The Three Rounds</h3>
+    <div class="flow">
+      <div class="flow-step">
+        <div class="label">Round 1: Scout Analyzes</div>
+        <div class="desc">Reads market data + indicators. 5 turns of reasoning. Outputs verdict.</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Round 2: Sage Critiques</div>
+        <div class="desc">Reads Scout's FULL reasoning. Pokes holes. Outputs own verdict.</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Round 3: Scout Rebuts</div>
+        <div class="desc">Reads Sage's critique. Updates position OR defends with more evidence.</div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <strong>Why multi-turn?</strong>
+      <p>Each model gets up to 5 turns of thinking, not a single prompt-and-response. They can use tools to pull extra data mid-analysis. This produces deeper reasoning than one-shot JSON prompts.</p>
+    </div>
+  </div>
+</div>
+
+<!-- 3. Consensus -->
+<div class="section" id="consensus" data-tts-section="The Consensus">
+  <h2><span class="num">3</span> The Consensus</h2>
+
+  <div class="card" data-tts="After the debate, Python code decides what to do. Not another AI, just simple if-else logic. Here's the decision matrix. If both Scout and Sage agree to buy or sell, and their average confidence is above 60 percent, we trade at full size. If Scout changed his mind after Sage's critique, meaning Sage convinced him, we still trade but at half size because conviction is lower. If either model has confidence below 40 percent, we hold, because someone isn't sure. If they disagree and Scout held firm, we hold, no trade happens. If the kill switch is active, all trades are blocked no matter what. This is intentionally boring. It's a lookup table, not intelligence.">
+    <h3>The Decision Matrix</h3>
+    <p>After the debate, Python code — not another AI — decides what to do.</p>
+
+    <table class="matrix">
+      <thead>
+        <tr>
+          <th>Situation</th>
+          <th>Decision</th>
+          <th>Size</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Both agree + avg confidence &gt; 60%</td>
+          <td class="trade">TRADE</td>
+          <td>1.0x (full)</td>
+        </tr>
+        <tr>
+          <td>Scout changed mind (Sage convinced him)</td>
+          <td class="trade">TRADE</td>
+          <td>0.5x (half)</td>
+        </tr>
+        <tr>
+          <td>Either confidence &lt; 40%</td>
+          <td class="hold">HOLD</td>
+          <td>-</td>
+        </tr>
+        <tr>
+          <td>Disagree + Scout held firm</td>
+          <td class="hold">HOLD</td>
+          <td>-</td>
+        </tr>
+        <tr>
+          <td>Kill switch active</td>
+          <td class="blocked">BLOCKED</td>
+          <td>-</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout">
+      <strong>This is intentionally boring.</strong>
+      <p>It's a lookup table, not intelligence. The intelligence is in the debate (Layer 1). The consensus just translates "they agreed with high confidence" into "execute the trade." No ML, no decision trees, no ensembles.</p>
+    </div>
+  </div>
+</div>
+
+<!-- 4. Risk Management -->
+<div class="section" id="risk" data-tts-section="Risk Management">
+  <h2><span class="num">4</span> Risk Management</h2>
+
+  <div class="card" data-tts="Before any trade executes, it has to pass a gauntlet of risk checks. These are hard limits that can't be overridden by the AI. Position size limit: no single trade can be more than 10% of the total portfolio. This prevents going all-in on one stock. Cash reserve: always keep at least 10% in cash, no exceptions. Day trade limit: maximum 3 day trades to avoid the Pattern Day Trader rule. These three checks happen before every single trade.">
+    <h3>Pre-Trade Checks</h3>
+    <p>Before any trade executes, it passes through these hard limits:</p>
+    <div class="risk-item">
+      <div class="risk-pct" style="color: var(--blue);">10%</div>
+      <div>
+        <div class="risk-label"><strong>Position Size Limit</strong></div>
+        <div class="risk-desc">No single trade can be more than 10% of total portfolio</div>
+      </div>
+    </div>
+    <div class="risk-item">
+      <div class="risk-pct" style="color: var(--blue);">10%</div>
+      <div>
+        <div class="risk-label"><strong>Cash Reserve</strong></div>
+        <div class="risk-desc">Always keep at least 10% cash — no exceptions</div>
+      </div>
+    </div>
+    <div class="risk-item">
+      <div class="risk-pct" style="color: var(--blue);">3</div>
+      <div>
+        <div class="risk-label"><strong>Day Trade Limit</strong></div>
+        <div class="risk-desc">Max 3 day trades (Pattern Day Trader rule)</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" data-tts="Then there are kill switches that stop ALL trading if things go badly. If the portfolio loses 3 percent in a single day, everything stops. If the portfolio loses 7 percent in a week, everything stops. If there are 3 losing trades in a row, trading pauses. And if the portfolio drops 15 percent from its peak value ever, that's the absolute kill switch, game over, no more trading until a human intervenes. The watchdog process runs every 15 minutes during market hours and checks all of these. It also monitors individual positions and alerts if any single stock is down 10 percent from entry.">
+    <h3>Kill Switches</h3>
+    <p>These stop ALL trading when triggered:</p>
+    <div class="risk-item">
+      <div class="risk-pct" style="color: var(--orange);">3%</div>
+      <div>
+        <div class="risk-label"><strong>Daily Drawdown</strong></div>
+        <div class="risk-desc">Lose 3% in one day &rarr; kill switch, stop trading</div>
+      </div>
+    </div>
+    <div class="risk-item">
+      <div class="risk-pct" style="color: var(--orange);">7%</div>
+      <div>
+        <div class="risk-label"><strong>Weekly Drawdown</strong></div>
+        <div class="risk-desc">Lose 7% in one week &rarr; kill switch</div>
+      </div>
+    </div>
+    <div class="risk-item">
+      <div class="risk-pct" style="color: var(--red);">3</div>
+      <div>
+        <div class="risk-label"><strong>Consecutive Losses</strong></div>
+        <div class="risk-desc">3 losses in a row &rarr; trading paused</div>
+      </div>
+    </div>
+    <div class="risk-item">
+      <div class="risk-pct" style="color: var(--red);">15%</div>
+      <div>
+        <div class="risk-label"><strong>Total Drawdown</strong></div>
+        <div class="risk-desc">Portfolio drops 15% from peak &rarr; absolute kill switch</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 5. Hermes Coaching -->
+<div class="section" id="hermes" data-tts-section="Hermes Coaching">
+  <h2><span class="num">5</span> Hermes Coaching</h2>
+
+  <div class="card" data-tts="Hermes is a separate AI agent that sits above the whole system. It doesn't trade. It doesn't participate in debates. It watches the results and writes coaching notes. Here's the loop. Every debate gets logged to a database with the full reasoning transcripts, both models' positions, the consensus decision, and eventually the trade outcome. When enough scored outcomes pile up, at least 10, Hermes runs its coaching skill. It reads through the debate transcripts and outcomes, spots patterns like 'Scout keeps overestimating tech stocks' or 'Sage's critiques on energy sector are consistently wrong', and writes coaching briefs. These briefs are just markdown files. Next debate cycle, the briefs get appended to Scout and Sage's prompts. So when Scout is analyzing the market, he also sees a note like 'Historical note: your tech sector calls have been wrong 60% of the time, weight your confidence accordingly.' Over time, the briefs get sharper and the models make better predictions. This is prompt engineering as learning, not machine learning.">
+    <h3>The Learning Loop</h3>
+    <p>Hermes is a separate AI agent that sits <em>above</em> the whole system. It doesn't trade. It doesn't debate. It watches and coaches.</p>
+
+    <div class="flow">
+      <div class="flow-step">
+        <div class="label">Every debate gets logged</div>
+        <div class="desc">Full reasoning transcripts + positions + consensus + outcome</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Outcomes get scored</div>
+        <div class="desc">When trades close: win/loss/breakeven + actual P&L vs prediction</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Hermes reviews (10+ outcomes)</div>
+        <div class="desc">Reads transcripts, spots semantic patterns across many debates</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Writes coaching briefs</div>
+        <div class="desc">Natural language notes: "Scout overestimates tech momentum by ~15%"</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Briefs injected into next debate</div>
+        <div class="desc">Scout and Sage see coaching notes in their prompts</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" data-tts="But what if the coaching makes things worse? There are safety mechanisms. First, A/B testing. Some debates run without coaching as a control group. This lets us compare: are coached debates actually performing better? Second, brief versioning. Every time Hermes rewrites the briefs, a version number increments. We can compare 'did brief version 3 outperform version 2?' Third, the Hermes guard. This is a pure Python script, no AI, that runs at the very start of every debate cycle, before any coaching gets injected. It compares the win rate of coached debates versus uncoached ones. If coached debates are underperforming by 5 percent, it logs a warning. If they're underperforming by 10 percent, it automatically disables coaching by renaming the brief files and sends a notification. Hermes has to write new briefs and prove they work before coaching gets re-enabled.">
+    <h3>Safety Against Bad Coaching</h3>
+    <ul>
+      <li><strong>A/B testing</strong> — some debates run without coaching (control group) to prove coaching actually helps</li>
+      <li><strong>Brief versioning</strong> — each rewrite increments a version number. Compare v2 vs v3 performance.</li>
+      <li><strong>Hermes guard</strong> — pure Python, no AI. Runs before every debate. Coached win rate 5% below control = warning. 10% below = coaching disabled automatically.</li>
+      <li><strong>Confidence adjustments</strong> — Hermes can dial down an overconfident model's scores with simple arithmetic (e.g., -0.15 to Scout's confidence)</li>
+    </ul>
+  </div>
+</div>
+
+<!-- 6. Resilience -->
+<div class="section" id="resilience" data-tts-section="Provider Resilience">
+  <h2><span class="num">6</span> Provider Resilience</h2>
+
+  <div class="card" data-tts="What happens if an AI provider goes down? This is a real concern because Anthropic recently cut our API access. Both Scout and Sage have fallback chains. Scout normally runs on GPT-5.4. If OpenAI is down, it falls back to Gemini 3 Pro. Sage runs on Claude Opus via the Max subscription with no fallback, because a GPT-vs-GPT debate would be theater, not adversarial reasoning. The fallback chain is defined in a config file called models.json, so you can change the order without touching any code. Every debate logs which model actually ran in the database. This is critical because if Sage falls back from Opus to GPT-5.4, that's effectively a different agent, and win-rate stats need to be separated. If ALL models in the chain fail, the kill switch activates automatically and trading pauses. No degraded trading without notification.">
+    <h3>Fallback Chains</h3>
+    <p>If one AI provider goes down, the system doesn't die — it tries the next model.</p>
+
+    <table class="matrix">
+      <thead>
+        <tr>
+          <th>Agent</th>
+          <th>Primary</th>
+          <th>Fallback 1</th>
+          <th>Fallback 2</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Sage</strong></td>
+          <td>Claude Opus</td>
+          <td>GPT-5.4</td>
+          <td>Gemini 3 Pro</td>
+        </tr>
+        <tr>
+          <td><strong>Scout</strong></td>
+          <td>GPT-5.4</td>
+          <td>Claude Opus</td>
+          <td>Gemini 3 Pro</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout warn">
+      <strong>All models fail?</strong>
+      <p>Kill switch activates automatically. Trading pauses. Notification fires. No degraded-model trading without telling you first.</p>
+    </div>
+
+    <div class="callout green">
+      <strong>Model tracking</strong>
+      <p>Every debate logs which model actually ran (atlas_model, sage_model). If Sage falls back from Opus to GPT, that's tracked — because Opus-Sage and GPT-Sage are effectively different agents with different win rates.</p>
+    </div>
+  </div>
+</div>
+
+<!-- 7. Data Flow -->
+<div class="section" id="data-flow" data-tts-section="The Full Pipeline">
+  <h2><span class="num">7</span> The Full Pipeline</h2>
+
+  <div class="card" data-tts="Here's what happens every time the debate runs, three times a day during market hours. Step zero: the Hermes guard checks if coaching should be active. Pure Python, no AI. If coaching is degrading performance, it disables the briefs before anything else runs. Step one: the collector fetches today's market data from Alpaca. Stock prices, volume, and live quotes for the watchlist: SPY, Apple, Microsoft, Google, Amazon. Step two: the technical module computes indicators like simple and exponential moving averages, RSI, and MACD. All pure Python math, no libraries needed. Step three: Scout analyzes. He gets the market data, technical indicators, and optionally his coaching brief. He reasons for up to 5 turns and outputs his verdict. Step four: Sage critiques. He reads Scout's full reasoning transcript plus the same market data. He also gets his coaching brief if active. He outputs his own verdict. Step five: Scout rebuts. He reads Sage's critique and either updates or defends his position. Step six: the consensus algorithm applies the decision matrix. Both agree with high confidence means trade. Step seven: everything gets logged to the scorekeeper database, including full reasoning transcripts, which models ran, and whether coaching was active. Step eight: if the consensus is to trade and all risk checks pass, the order goes to Alpaca. A summary gets posted to Discord, Telegram, and the Mission Control dashboard.">
+    <h3>Every Debate Cycle (3x/day)</h3>
+    <div class="flow">
+      <div class="flow-step" style="border-color: var(--pink);">
+        <div class="label">Step 0: Hermes Guard</div>
+        <div class="desc">Check if coaching is safe. Disable briefs if degrading performance.</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Step 1: Collect Market Data</div>
+        <div class="desc">Fetch OHLCV bars + live quotes from Alpaca for SPY, AAPL, MSFT, GOOGL, AMZN</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Step 2: Technical Indicators</div>
+        <div class="desc">SMA, EMA, RSI, MACD — pure Python math, no libraries</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step" style="border-color: var(--blue);">
+        <div class="label">Step 3: Scout Analyzes (GPT-5.4)</div>
+        <div class="desc">5 turns of reasoning + optional coaching brief</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step" style="border-color: var(--blue);">
+        <div class="label">Step 4: Sage Critiques (Claude Opus)</div>
+        <div class="desc">Reads Scout's full transcript. 5 turns of counter-analysis.</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step" style="border-color: var(--blue);">
+        <div class="label">Step 5: Scout Rebuts (GPT-5.4)</div>
+        <div class="desc">Reads Sage's critique. Updates or defends.</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step" style="border-color: var(--orange);">
+        <div class="label">Step 6: Consensus (Python)</div>
+        <div class="desc">Decision matrix: agree + confident = trade. Otherwise hold.</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step">
+        <div class="label">Step 7: Log to Scorekeeper</div>
+        <div class="desc">Full transcripts, models used, coaching status, brief version</div>
+      </div>
+      <div class="flow-arrow">&#8595;</div>
+      <div class="flow-step" style="border-color: var(--green);">
+        <div class="label">Step 8: Execute (if trade signal)</div>
+        <div class="desc">Risk checks &rarr; Alpaca order &rarr; Discord/Telegram/Mission Control</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 8. Cost -->
+<div class="section" id="cost" data-tts-section="Cost">
+  <h2><span class="num">8</span> Cost</h2>
+
+  <div class="card" data-tts="The entire system runs for zero dollars per day. Scout uses GPT-5.4 through a ChatGPT Plus subscription, which costs a flat monthly fee regardless of usage. Sage uses Claude Opus through a Claude Max subscription, same deal. All the Python code, data collection, technical indicators, consensus, risk checks, and watchdog are free. Alpaca paper trading is free. The system uses about 30 messages per week from GPT, which is 1% of the 3000 per week limit. It's designed to be cost-efficient because this is a paper trading experiment, not a production hedge fund.">
+    <h3>$0 Per Day</h3>
+    <table class="matrix">
+      <thead>
+        <tr>
+          <th>Component</th>
+          <th>How</th>
+          <th>Cost</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Scout (GPT-5.4)</td>
+          <td>ChatGPT Plus subscription</td>
+          <td>$0 marginal</td>
+        </tr>
+        <tr>
+          <td>Sage (Claude Opus)</td>
+          <td>Claude Max subscription</td>
+          <td>$0 marginal</td>
+        </tr>
+        <tr>
+          <td>Python (everything else)</td>
+          <td>Local machine</td>
+          <td>$0</td>
+        </tr>
+        <tr>
+          <td>Alpaca (paper trading)</td>
+          <td>Free tier</td>
+          <td>$0</td>
+        </tr>
+        <tr>
+          <td>Hermes coaching</td>
+          <td>Same Opus subscription</td>
+          <td>$0 marginal</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="color: var(--muted); font-size: 14px; margin-top: 12px;">
+      GPT usage: ~30 messages/week (1% of 3,000/week limit). Paper trading account: $100K fake money, real market data.
+    </p>
+  </div>
+</div>
+
+<!-- TTS Bar -->
+<div id="tts-bar">
+  <button id="tts-btn" onclick="toggleTTS()">&#9654; Listen</button>
+  <div class="speed-controls">
+    <button onclick="changeSpeed(-0.1)">-</button>
+    <span class="speed-label" id="speed-label">1.0x</span>
+    <button onclick="changeSpeed(0.1)">+</button>
+  </div>
+  <select id="voice-select" onchange="selectedVoice = this.value;"></select>
+  <div class="progress"><div class="progress-fill" id="progress-fill"></div></div>
+  <span class="section-label" id="section-label">Ready</span>
+</div>
+
+<script>
+// ─── TTS Engine ─────────────────────────────────────────────────────────────
+
+let synth = window.speechSynthesis;
+let utterance = null;
+let isPlaying = false;
+let isPaused = false;
+let rate = 1.0;
+let selectedVoice = '';
+let sections = [];
+let currentSectionIdx = 0;
+
+// Voice quality tiers — higher score = better voice
+function voiceScore(v) {
+  const n = v.name.toLowerCase();
+  // Tier 1: Premium/Personal voices (macOS 14+ neural voices)
+  if (n.includes('premium')) return 100;
+  if (n.includes('personal')) return 95;
+  // Tier 2: Enhanced voices (macOS high-quality)
+  if (n.includes('enhanced')) return 80;
+  // Tier 3: Natural-sounding known good voices
+  if (n.includes('natural')) return 70;
+  // Tier 4: Specific macOS voices known to sound good
+  const goodMacVoices = ['samantha', 'zoe', 'evan', 'karen', 'daniel', 'tessa', 'fiona', 'moira', 'tom'];
+  if (goodMacVoices.some(gv => n.includes(gv))) return 50;
+  // Tier 5: Google voices (Chrome) — decent quality
+  if (n.includes('google')) return 40;
+  // Tier 6: Everything else
+  return 10;
+}
+
+function loadVoices() {
+  const sel = document.getElementById('voice-select');
+  const voices = synth.getVoices();
+  sel.innerHTML = '';
+
+  const englishVoices = voices.filter(v => v.lang.startsWith('en'));
+  const sorted = englishVoices.slice().sort((a, b) => voiceScore(b) - voiceScore(a));
+
+  sorted.forEach(v => {
+    const opt = document.createElement('option');
+    opt.value = v.name;
+    const tier = voiceScore(v);
+    const badge = tier >= 80 ? ' *' : tier >= 50 ? '' : '';
+    opt.textContent = v.name.replace(/Microsoft |Google |Apple /, '').substring(0, 35) + badge;
+    sel.appendChild(opt);
+  });
+
+  if (sel.options.length > 0) selectedVoice = sel.options[0].value;
+}
+
+synth.onvoiceschanged = loadVoices;
+loadVoices();
+
+// Gather all TTS sections in DOM order
+function gatherSections() {
+  sections = [];
+  // Get elements with data-tts (card-level narration) in DOM order
+  document.querySelectorAll('[data-tts]').forEach(el => {
+    sections.push({
+      el: el,
+      text: el.getAttribute('data-tts'),
+      label: el.closest('[data-tts-section]')?.getAttribute('data-tts-section') || ''
+    });
+  });
+}
+
+function speakSection(idx) {
+  if (idx >= sections.length) {
+    stopTTS();
+    return;
+  }
+
+  currentSectionIdx = idx;
+  const sec = sections[idx];
+
+  // Update UI
+  document.getElementById('section-label').textContent = sec.label || `Section ${idx + 1}`;
+  document.getElementById('progress-fill').style.width = ((idx / sections.length) * 100) + '%';
+
+  // Highlight
+  document.querySelectorAll('.speaking').forEach(el => el.classList.remove('speaking'));
+  sec.el.classList.add('speaking');
+  sec.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+  // Speak
+  utterance = new SpeechSynthesisUtterance(sec.text);
+  utterance.rate = rate;
+
+  const voices = synth.getVoices();
+  const voice = voices.find(v => v.name === selectedVoice);
+  if (voice) utterance.voice = voice;
+
+  utterance.onend = () => {
+    if (isPlaying && !isPaused) speakSection(idx + 1);
+  };
+
+  synth.speak(utterance);
+}
+
+function toggleTTS() {
+  const btn = document.getElementById('tts-btn');
+
+  if (!isPlaying) {
+    // Start
+    gatherSections();
+    isPlaying = true;
+    isPaused = false;
+    btn.textContent = '⏸ Pause';
+    btn.className = 'stop';
+    speakSection(0);
+  } else if (isPaused) {
+    // Resume
+    isPaused = false;
+    synth.resume();
+    btn.textContent = '⏸ Pause';
+    btn.className = 'stop';
+  } else {
+    // Pause
+    isPaused = true;
+    synth.pause();
+    btn.textContent = '▶ Resume';
+    btn.className = 'paused';
+  }
+}
+
+function stopTTS() {
+  synth.cancel();
+  isPlaying = false;
+  isPaused = false;
+  document.querySelectorAll('.speaking').forEach(el => el.classList.remove('speaking'));
+  document.getElementById('tts-btn').textContent = '▶ Listen';
+  document.getElementById('tts-btn').className = '';
+  document.getElementById('section-label').textContent = 'Done';
+  document.getElementById('progress-fill').style.width = '100%';
+}
+
+function changeSpeed(delta) {
+  rate = Math.max(0.5, Math.min(2.5, rate + delta));
+  document.getElementById('speed-label').textContent = rate.toFixed(1) + 'x';
+  // If currently speaking, restart current section at new speed
+  if (isPlaying && !isPaused) {
+    synth.cancel();
+    speakSection(currentSectionIdx);
+  }
+}
+
+// Cleanup on page unload
+window.addEventListener('beforeunload', () => synth.cancel());
+</script>
+
+</body>
+</html>

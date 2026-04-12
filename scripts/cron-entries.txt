@@ -1,0 +1,17 @@
+# Trading Bot Cron Entries (add after merging to main)
+# All times are ET (system timezone)
+# Add to crontab with: crontab -e
+
+# Trading debate pipeline (3x/day, market hours)
+0 9 * * 1-5   DEBATE_MODE=morning  /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh >> /tmp/trading-debate.log 2>&1
+30 12 * * 1-5  DEBATE_MODE=midday   /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh >> /tmp/trading-debate.log 2>&1
+45 15 * * 1-5  DEBATE_MODE=preclose /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh >> /tmp/trading-debate.log 2>&1
+
+# Watchdog (every 15 min during market hours, 9:30 AM - 4:00 PM ET)
+*/15 9-16 * * 1-5 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_watchdog.sh >> /tmp/trading-watchdog.log 2>&1
+
+# Hermes review check (daily 8 PM — triggers Hermes if enough scored debates)
+0 20 * * 1-5 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_hermes_check.sh >> /tmp/trading-hermes.log 2>&1
+
+# Scout market pulse → Mission Control bridge (after existing RSS jobs)
+35 6 * * 1-5 /bin/bash /Users/davidsopenclaw/.openclaw/workspace/scripts/scout-market-feed.sh >> /tmp/scout-market-feed.log 2>&1
