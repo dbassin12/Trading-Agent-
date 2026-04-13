@@ -2,7 +2,7 @@ import logging
 from decimal import Decimal
 
 from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import MarketOrderRequest, LimitOrderRequest
+from alpaca.trading.requests import MarketOrderRequest, LimitOrderRequest, GetOrdersRequest
 from alpaca.trading.enums import OrderSide, TimeInForce, OrderType, QueryOrderStatus
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockLatestQuoteRequest
@@ -118,8 +118,10 @@ class AlpacaClient:
 
     def get_recent_orders(self, limit: int = 10) -> list[dict]:
         orders = self.trading.get_orders(
-            filter=QueryOrderStatus.ALL,
-            limit=limit,
+            filter=GetOrdersRequest(
+                status=QueryOrderStatus.ALL,
+                limit=limit,
+            )
         )
         return [
             {
