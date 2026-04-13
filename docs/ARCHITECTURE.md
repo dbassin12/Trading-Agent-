@@ -51,7 +51,7 @@ Boring, deterministic code. No AI, no ML, no decision trees. Just if/else and ar
 
 ### Layer 3: Hermes Coaching (Prompt Engineering as Learning)
 
-Hermes is a separate AI framework agent (runs on Opus) with its own memory, tools, and cron jobs. It has a `trading-bot-coach` skill that reviews debate history and writes coaching briefs.
+Hermes is a separate AI framework agent (runs on GPT-5.4 via OpenAI-Codex OAuth) with its own memory, tools, and cron jobs. It has a `trading-bot-coach` skill that reviews debate history and writes coaching briefs.
 
 **How the learning loop works:**
 
@@ -107,12 +107,13 @@ run_debate.sh orchestrates:
 
 ## Provider Resilience
 
-Both Scout and Sage have fallback chains defined in `models.json`:
+Fallback chains defined in `models.json`:
 
-- **Scout**: GPT-5.4 → Gemini 3 Pro (both via OpenClaw — Scout cannot use Anthropic models, OAuth was cut)
+- **Scout**: GPT-5.4 → Gemini 3 Pro (both via OpenClaw/OpenAI-Codex OAuth)
 - **Sage**: Opus only via `claude -p` (no fallback — GPT-vs-GPT debate is theater, not adversarial reasoning)
+- **Hermes**: GPT-5.4 via OpenAI-Codex OAuth (same auth path as Scout)
 
-If Scout's models all fail, the kill switch activates. If Sage (Opus) fails, the kill switch activates — there is no fallback because same-model debates lose the adversarial value.
+Two independent provider paths: OpenAI (Scout + Hermes) and Anthropic (Sage via Max subscription). If OpenAI goes down, Scout falls back to Gemini and Hermes coaching pauses — but Sage is fine. If Anthropic goes down, only Sage is affected.
 
 The `scout_model` and `sage_model` columns in the scorekeeper DB track which model actually ran each debate. This is critical — if Scout falls back from GPT-5.4 to Gemini 3 Pro, that's effectively a different agent, and win-rate stats need to account for it.
 
@@ -203,7 +204,7 @@ Every debate is permanently archived in `scorekeeper.db`:
 - Sage's position, confidence, full reasoning transcript
 - Scout's rebuttal position (did he change his mind?)
 - Consensus decision
-- Which models actually ran (`atlas_model`, `sage_model`)
+- Which models actually ran (`scout_model`, `sage_model`)
 - Whether coaching was active (`brief_injected`, `brief_version`)
 - Trade outcome when scored (win/loss/breakeven, actual P&L)
 - Whether Hermes has reviewed it

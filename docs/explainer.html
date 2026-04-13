@@ -402,7 +402,7 @@
     <div class="layers">
       <div class="layer layer-3">
         <div class="layer-label">Layer 3 — The Coach</div>
-        <h4>Hermes (Claude Opus framework agent)</h4>
+        <h4>Hermes (GPT-5.4 framework agent)</h4>
         <p>Watches past debates, spots patterns, writes coaching notes. Makes the debaters sharper over time. This is where "learning" happens — through better prompts, not through ML training.</p>
       </div>
       <div class="layer layer-2">
@@ -640,7 +640,7 @@
 <div class="section" id="resilience" data-tts-section="Provider Resilience">
   <h2><span class="num">6</span> Provider Resilience</h2>
 
-  <div class="card" data-tts="What happens if an AI provider goes down? This is a real concern because Anthropic recently cut our API access. Both Scout and Sage have fallback chains. Scout normally runs on GPT-5.4. If OpenAI is down, it falls back to Gemini 3 Pro. Sage runs on Claude Opus via the Max subscription with no fallback, because a GPT-vs-GPT debate would be theater, not adversarial reasoning. The fallback chain is defined in a config file called models.json, so you can change the order without touching any code. Every debate logs which model actually ran in the database. This is critical because if Sage falls back from Opus to GPT-5.4, that's effectively a different agent, and win-rate stats need to be separated. If ALL models in the chain fail, the kill switch activates automatically and trading pauses. No degraded trading without notification.">
+  <div class="card" data-tts="What happens if an AI provider goes down? This is a real concern because Anthropic recently cut our API access. Scout and Sage have different resilience strategies. Scout normally runs on GPT-5.4. If OpenAI is down, it falls back to Gemini 3 Pro. Sage runs on Claude Opus via the Max subscription with NO fallback, because a GPT-versus-GPT debate would be theater, not adversarial reasoning. The fallback chain is defined in a config file called models.json, so you can change the order without touching any code. Every debate logs which model actually ran in the database, so if Scout falls back from GPT-5.4 to Gemini, win-rate stats can be separated by model. If Sage fails, the kill switch activates automatically and trading pauses. No degraded trading without notification.">
     <h3>Fallback Chains</h3>
     <p>If one AI provider goes down, the system doesn't die — it tries the next model.</p>
 
@@ -649,22 +649,19 @@
         <tr>
           <th>Agent</th>
           <th>Primary</th>
-          <th>Fallback 1</th>
-          <th>Fallback 2</th>
+          <th>Fallback</th>
         </tr>
       </thead>
       <tbody>
         <tr>
-          <td><strong>Sage</strong></td>
-          <td>Claude Opus</td>
+          <td><strong>Scout</strong></td>
           <td>GPT-5.4</td>
           <td>Gemini 3 Pro</td>
         </tr>
         <tr>
-          <td><strong>Scout</strong></td>
-          <td>GPT-5.4</td>
+          <td><strong>Sage</strong></td>
           <td>Claude Opus</td>
-          <td>Gemini 3 Pro</td>
+          <td><em>None — GPT-vs-GPT is theater</em></td>
         </tr>
       </tbody>
     </table>
@@ -676,7 +673,7 @@
 
     <div class="callout green">
       <strong>Model tracking</strong>
-      <p>Every debate logs which model actually ran (atlas_model, sage_model). If Sage falls back from Opus to GPT, that's tracked — because Opus-Sage and GPT-Sage are effectively different agents with different win rates.</p>
+      <p>Every debate logs which model actually ran (scout_model, sage_model). If Scout falls back from GPT-5.4 to Gemini, that's tracked — because GPT-Scout and Gemini-Scout are effectively different agents with different win rates.</p>
     </div>
   </div>
 </div>

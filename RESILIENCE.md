@@ -4,11 +4,11 @@
 
 | Transport | Models | Auth | Risk |
 |-----------|--------|------|------|
-| Scout (`openclaw-claude.sh`) | GPT-5.4, Gemini 3 Pro | OpenAI/Google keys | Low |
+| Scout (`openclaw-claude.sh`) | GPT-5.4, Gemini 3 Pro | OpenAI-Codex OAuth | Low |
 | `claude -p` | Opus | Max subscription | Low |
-| Hermes (framework) | Opus | OAuth | **High** (same path already cut for Scout) |
+| Hermes (framework) | GPT-5.4 | OpenAI-Codex OAuth (same as Scout) | Low |
 
-Scout **cannot** use Anthropic models — OAuth was cut. Sage runs through bare `claude -p` on the Max subscription. Two independent auth paths.
+Scout and Hermes share the same auth path (OpenAI-Codex OAuth via ChatGPT Plus). Sage runs through bare `claude -p` on the Max subscription. Two independent provider paths: OpenAI and Anthropic.
 
 ## Fallback Chains (`models.json`)
 
@@ -23,21 +23,22 @@ If Sage fell back to GPT-5.4 via Scout, both debaters would be the same model �
 
 | Tier | What broke | Impact | System behavior |
 |------|-----------|--------|-----------------|
-| 1 | **Hermes OAuth cut** (most likely) | Coaching stops | Debate runs fine. `brief_injected=0`. Stale briefs ignored. Graceful. |
-| 2 | **OpenAI down** | Scout dies | Scout tries Gemini fallback. If that fails too → kill switch. Sage unaffected. |
-| 3 | **`claude -p` Opus down** | Sage dies | No fallback. Kill switch fires. Trading pauses until Opus recovers. |
-| 4 | **Both providers down** | Everything dies | Kill switch. `notify.sh` fires. Wait for recovery. |
+| 1 | **OpenAI OAuth down** | Scout + Hermes die | Scout tries Gemini fallback. Hermes coaching pauses. Sage (Opus via `claude -p`) unaffected. |
+| 2 | **`claude -p` down** | Sage dies | No Sage fallback. Kill switch fires. Scout + Hermes still work. |
+| 3 | **Both providers down** | Everything dies | Kill switch. `notify.sh` fires. Wait for recovery. |
+
+Key insight: Scout and Hermes share a risk (OpenAI OAuth). If OpenAI goes down, coaching stops AND Scout needs its Gemini fallback. But Sage is fine because it's on a completely separate auth path (Anthropic Max subscription).
 
 ## Kill Switch Behavior
 
 The trading kill switch (`data/state/kill_switch.json`) activates automatically when:
-- All Scout models fail (Tier 2 escalation)
-- Sage (Opus) fails (Tier 3)
+- All Scout models fail (Tier 1 escalation)
+- Sage (Opus) fails (Tier 2)
 - Daily drawdown exceeds 3% (risk.py)
 - Weekly drawdown exceeds 7% (risk.py)
 - Total drawdown exceeds 15% from peak (risk.py)
 
-When active, the consensus algorithm blocks ALL trades regardless of what Scout and Sage say.
+When active, the consensus algorithm blocks ALL trades regardless of what Scout and Sage say. Recovery probe runs hourly (30s lightweight ping), auto-clears on success.
 
 ## Model Tracking
 
