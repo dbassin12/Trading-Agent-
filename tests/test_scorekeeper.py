@@ -82,6 +82,40 @@ class TestScoreOutcome:
         assert row["outcome"] == "no_trade"
 
 
+class TestMarkRefused:
+    def test_marks_matching_debate_row(self, sk):
+        signal_id = "premarket-20260413T084500-SPY-BUY-abcd1234"
+        sk.log_debate(
+            _analysis(), _analysis(), _analysis(), _consensus(), signal_id=signal_id
+        )
+        updated = sk.mark_refused(signal_id, "kill_switch")
+        assert updated is True
+        row = sk.conn.execute(
+            "SELECT outcome FROM debates WHERE signal_id = ?", (signal_id,)
+        ).fetchone()
+        assert row["outcome"] == "refused_kill_switch"
+
+    def test_returns_false_when_no_row_matches(self, sk):
+        assert sk.mark_refused("no-such-signal", "expired") is False
+
+    def test_empty_signal_id_is_noop(self, sk):
+        assert sk.mark_refused("", "expired") is False
+
+    def test_does_not_overwrite_existing_outcome(self, sk):
+        signal_id = "midday-20260413T123000-QQQ-SELL-cafebabe"
+        did = sk.log_debate(
+            _analysis(), _analysis(), _analysis(), _consensus(), signal_id=signal_id
+        )
+        sk.score_outcome(did, 100.0, 110.0, 10.0, 0.10)
+        # The debate already has an outcome of "win" — a refusal must not clobber it.
+        updated = sk.mark_refused(signal_id, "already_executed")
+        assert updated is False
+        row = sk.conn.execute(
+            "SELECT outcome FROM debates WHERE id = ?", (did,)
+        ).fetchone()
+        assert row["outcome"] == "win"
+
+
 class TestHermesInterface:
     def test_unscored_debates(self, sk):
         sk.log_debate(_analysis(), _analysis(), _analysis(), _consensus())

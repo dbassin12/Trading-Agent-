@@ -19,3 +19,9 @@ data/
 dist/
 build/
 *.egg-info/
+
+# Claude Code metadata
+.claude/
+
+# Debug output
+tmp_*.txt

@@ -1,13 +1,29 @@
 import logging
-from decimal import Decimal
+from datetime import date, timedelta
+from typing import Any
 
-from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import MarketOrderRequest, LimitOrderRequest, GetOrdersRequest
-from alpaca.trading.enums import OrderSide, TimeInForce, OrderType, QueryOrderStatus
+from alpaca.data.enums import OptionsFeed
 from alpaca.data.historical import StockHistoricalDataClient
-from alpaca.data.requests import StockLatestQuoteRequest
+from alpaca.data.historical.option import OptionHistoricalDataClient
+from alpaca.data.requests import OptionChainRequest, StockLatestQuoteRequest
+from alpaca.trading.client import TradingClient
+from alpaca.trading.enums import (
+    ContractType,
+    OrderSide,
+    OrderType,
+    PositionIntent,
+    QueryOrderStatus,
+    TimeInForce,
+)
+from alpaca.trading.requests import (
+    GetOptionContractsRequest,
+    GetOrdersRequest,
+    LimitOrderRequest,
+    MarketOrderRequest,
+)
 
 from trading_agent.config import Config
+from trading_agent.covered_calls import CoveredCallPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +40,32 @@ class AlpacaClient:
             api_key=config.alpaca_api_key,
             secret_key=config.alpaca_secret_key,
         )
+        self.option_data = OptionHistoricalDataClient(
+            api_key=config.alpaca_api_key,
+            secret_key=config.alpaca_secret_key,
+        )
+
+    @staticmethod
+    def _as_iso_date(value: Any) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        if hasattr(value, "isoformat"):
+            return value.isoformat()
+        return str(value)
+
+    @staticmethod
+    def _as_float(value: Any) -> float | None:
+        if value is None:
+            return None
+        return float(value)
+
+    @staticmethod
+    def _as_int(value: Any) -> int | None:
+        if value is None:
+            return None
+        return int(float(value))
 
     def get_account(self) -> dict:
         account = self.trading.get_account()
@@ -77,6 +119,200 @@ class AlpacaClient:
                 "bid_price": float(q.bid_price),
             }
             for sym, q in quotes.items()
+        }
+
+    def _get_option_contracts(self, request: GetOptionContractsRequest) -> list[Any]:
+        contracts = []
+        page_token = None
+        while True:
+            current_request = request.model_copy(update={"page_token": page_token})
+            response = self.trading.get_option_contracts(current_request)
+            contracts.extend(response.option_contracts or [])
+            page_token = response.next_page_token
+            if not page_token:
+                return contracts
+
+    def get_live_option_chain(
+        self,
+        symbol: str,
+        *,
+        policy: CoveredCallPolicy | None = None,
+        as_of: date | None = None,
+    ) -> dict[str, Any]:
+        if getattr(self, "option_data", None) is None:
+            return {
+                "status": "blocked",
+                "reason": "alpaca-py option market data client is unavailable in this environment",
+                "contracts": [],
+                "source": "alpaca_option_chain",
+            }
+
+        policy = policy or CoveredCallPolicy()
+        as_of = as_of or date.today()
+        expiration_date_gte = as_of + timedelta(days=policy.target_dte_min)
+        expiration_date_lte = as_of + timedelta(days=policy.target_dte_max)
+
+        contracts_request = GetOptionContractsRequest(
+            underlying_symbols=[symbol],
+            type=ContractType.CALL,
+            expiration_date_gte=expiration_date_gte,
+            expiration_date_lte=expiration_date_lte,
+            limit=100,
+        )
+
+        try:
+            option_contracts = self._get_option_contracts(contracts_request)
+        except Exception as exc:
+            logger.warning("Failed to fetch Alpaca option contracts for %s: %s", symbol, exc)
+            return {
+                "status": "blocked",
+                "reason": f"failed to fetch Alpaca option contracts: {exc}",
+                "contracts": [],
+                "source": "alpaca_option_chain",
+            }
+
+        if not option_contracts:
+            return {
+                "status": "ok",
+                "reason": "no call contracts returned by Alpaca for the requested policy window",
+                "contracts": [],
+                "contracts_fetched": 0,
+                "source": "alpaca_option_chain",
+                "feed": OptionsFeed.INDICATIVE.value,
+            }
+
+        snapshot_request = OptionChainRequest(
+            underlying_symbol=symbol,
+            feed=OptionsFeed.INDICATIVE,
+            type=ContractType.CALL,
+            expiration_date_gte=expiration_date_gte,
+            expiration_date_lte=expiration_date_lte,
+        )
+
+        try:
+            snapshots = self.option_data.get_option_chain(snapshot_request)
+        except Exception as exc:
+            logger.warning("Failed to fetch Alpaca option snapshots for %s: %s", symbol, exc)
+            return {
+                "status": "blocked",
+                "reason": f"failed to fetch Alpaca option chain snapshots: {exc}",
+                "contracts": [],
+                "source": "alpaca_option_chain",
+            }
+
+        normalized_contracts = []
+        for contract in option_contracts:
+            snapshot = snapshots.get(contract.symbol)
+            latest_quote = getattr(snapshot, "latest_quote", None)
+            latest_trade = getattr(snapshot, "latest_trade", None)
+            greeks = getattr(snapshot, "greeks", None)
+            bid_price = self._as_float(getattr(latest_quote, "bid_price", None))
+            ask_price = self._as_float(getattr(latest_quote, "ask_price", None))
+            mark_price = None
+            if bid_price is not None and ask_price is not None:
+                mark_price = round((bid_price + ask_price) / 2.0, 4)
+
+            normalized_contracts.append(
+                {
+                    "symbol": contract.symbol,
+                    "expiration_date": self._as_iso_date(contract.expiration_date),
+                    "strike_price": float(contract.strike_price),
+                    "bid_price": bid_price,
+                    "ask_price": ask_price,
+                    "bid_size": self._as_float(getattr(latest_quote, "bid_size", None)),
+                    "ask_size": self._as_float(getattr(latest_quote, "ask_size", None)),
+                    "last_trade_price": self._as_float(getattr(latest_trade, "price", None)),
+                    "last_trade_size": self._as_float(getattr(latest_trade, "size", None)),
+                    "last_trade_at": getattr(
+                        getattr(latest_trade, "timestamp", None), "isoformat", lambda: None
+                    )(),
+                    "mark_price": mark_price,
+                    "open_interest": self._as_int(getattr(contract, "open_interest", None)),
+                    "open_interest_date": self._as_iso_date(
+                        getattr(contract, "open_interest_date", None)
+                    ),
+                    "close_price": self._as_float(getattr(contract, "close_price", None)),
+                    "close_price_date": self._as_iso_date(
+                        getattr(contract, "close_price_date", None)
+                    ),
+                    "implied_volatility": self._as_float(
+                        getattr(snapshot, "implied_volatility", None)
+                    ),
+                    "delta": self._as_float(getattr(greeks, "delta", None)),
+                    "gamma": self._as_float(getattr(greeks, "gamma", None)),
+                    "theta": self._as_float(getattr(greeks, "theta", None)),
+                    "vega": self._as_float(getattr(greeks, "vega", None)),
+                    "rho": self._as_float(getattr(greeks, "rho", None)),
+                    "contract_type": getattr(
+                        getattr(contract, "type", None),
+                        "value",
+                        str(getattr(contract, "type", "")),
+                    ).lower(),
+                    "contract_size": self._as_int(getattr(contract, "size", None)),
+                    "style": getattr(
+                        getattr(contract, "style", None),
+                        "value",
+                        str(getattr(contract, "style", "")),
+                    ).lower(),
+                    "tradable": bool(getattr(contract, "tradable", False)),
+                    "source": "alpaca_option_chain",
+                }
+            )
+
+        return {
+            "status": "ok",
+            "contracts": normalized_contracts,
+            "contracts_fetched": len(normalized_contracts),
+            "source": "alpaca_option_chain",
+            "feed": OptionsFeed.INDICATIVE.value,
+        }
+
+    def build_covered_call_order_request(self, plan: dict[str, Any]) -> LimitOrderRequest:
+        candidate = plan.get("candidate") or {}
+        contract_symbol = candidate.get("symbol")
+        contract_count = int(plan.get("contract_count", 0))
+        limit_price = candidate.get("premium_per_share")
+
+        if not contract_symbol:
+            raise ValueError("Covered-call plan is missing a candidate option symbol")
+        if contract_count <= 0:
+            raise ValueError("Covered-call plan must include at least one contract")
+        if limit_price is None:
+            raise ValueError("Covered-call plan is missing a premium_per_share limit price")
+
+        return LimitOrderRequest(
+            symbol=contract_symbol,
+            qty=contract_count,
+            side=OrderSide.SELL,
+            time_in_force=TimeInForce.DAY,
+            limit_price=float(limit_price),
+            position_intent=PositionIntent.SELL_TO_OPEN,
+        )
+
+    def submit_covered_call_order(self, plan: dict[str, Any]) -> dict[str, Any]:
+        request = self.build_covered_call_order_request(plan)
+        order = self.trading.submit_order(request)
+        logger.info(
+            "Covered-call order submitted: %s x%s | order_id=%s",
+            request.symbol,
+            request.qty,
+            order.id,
+        )
+        return {
+            "id": str(order.id),
+            "symbol": order.symbol,
+            "side": order.side.value,
+            "qty": str(order.qty) if order.qty else None,
+            "status": order.status.value,
+            "type": order.type.value,
+            "limit_price": str(order.limit_price) if getattr(order, "limit_price", None) else None,
+            "time_in_force": getattr(order.time_in_force, "value", str(order.time_in_force)),
+            "position_intent": getattr(
+                getattr(order, "position_intent", None),
+                "value",
+                str(getattr(order, "position_intent", "")),
+            )
+            or None,
         }
 
     def submit_market_order(

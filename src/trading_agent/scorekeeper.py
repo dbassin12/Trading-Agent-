@@ -88,6 +88,7 @@ _MIGRATIONS = [
     ("atlas_full_reasoning", "TEXT DEFAULT ''"),
     ("sage_full_reasoning", "TEXT DEFAULT ''"),
     ("atlas_rebuttal_reasoning", "TEXT DEFAULT ''"),
+    ("signal_id", "TEXT DEFAULT ''"),
 ]
 
 
@@ -131,6 +132,7 @@ class Scorekeeper:
         atlas_full_reasoning: str = "",
         sage_full_reasoning: str = "",
         atlas_rebuttal_reasoning: str = "",
+        signal_id: str = "",
     ) -> int:
         """Log a complete debate cycle. Returns the debate ID."""
         today = datetime.now().strftime("%Y-%m-%d")
@@ -143,6 +145,8 @@ class Scorekeeper:
         changed_mind = 1 if atlas_initial_action != atlas_final_action else 0
 
         decision = consensus.get("decision", consensus)
+        if not signal_id:
+            signal_id = consensus.get("signal_id", "") if isinstance(consensus, dict) else ""
 
         cursor = self.conn.execute(
             """INSERT INTO debates
@@ -151,8 +155,8 @@ class Scorekeeper:
              sage_action, sage_symbol, sage_confidence, sage_reasoning,
              consensus_action, consensus_reason, convergence, size_multiplier,
              scout_model, sage_model, brief_injected, brief_version,
-             atlas_full_reasoning, sage_full_reasoning, atlas_rebuttal_reasoning)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+             atlas_full_reasoning, sage_full_reasoning, atlas_rebuttal_reasoning, signal_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 today, time_slot, self._now(),
                 atlas_final_action,
@@ -175,6 +179,7 @@ class Scorekeeper:
                 atlas_full_reasoning,
                 sage_full_reasoning,
                 atlas_rebuttal_reasoning,
+                signal_id,
             ),
         )
         self.conn.commit()
@@ -221,6 +226,27 @@ class Scorekeeper:
             (self._now(), debate_id),
         )
         self.conn.commit()
+
+    def mark_refused(self, signal_id: str, refusal_code: str) -> bool:
+        """Mark the debate row for `signal_id` as refused at execution time.
+
+        The outcome is written as `refused_<code>` so refusals and real
+        trade outcomes share the same column but are trivially filterable.
+        Only updates rows that have no outcome yet — a refusal must never
+        overwrite a real trade result recorded later.
+
+        Returns True if a matching debate row was updated.
+        """
+        if not signal_id:
+            return False
+        outcome = f"refused_{refusal_code}"
+        cursor = self.conn.execute(
+            "UPDATE debates SET outcome = ?, outcome_scored_at = ? "
+            "WHERE signal_id = ? AND outcome IS NULL",
+            (outcome, self._now(), signal_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
 
     def get_unscored_debates(self) -> list[dict]:
         """Get debates that haven't been scored yet. Hermes uses this."""

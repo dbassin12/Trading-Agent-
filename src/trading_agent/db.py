@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS trades (
     order_id TEXT,
     strategy TEXT,
     reasoning TEXT,
-    status TEXT NOT NULL
+    status TEXT NOT NULL,
+    signal_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS portfolio_snapshots (
@@ -39,6 +40,10 @@ CREATE TABLE IF NOT EXISTS risk_events (
 );
 """
 
+_TRADES_MIGRATIONS: list[tuple[str, str]] = [
+    ("signal_id", "TEXT"),
+]
+
 
 class TradeDB:
     def __init__(self, db_path: Path):
@@ -49,6 +54,12 @@ class TradeDB:
 
     def _init_schema(self):
         self.conn.executescript(SCHEMA)
+        existing = {row[1] for row in self.conn.execute("PRAGMA table_info(trades)").fetchall()}
+        for col_name, col_def in _TRADES_MIGRATIONS:
+            if col_name not in existing:
+                self.conn.execute(f"ALTER TABLE trades ADD COLUMN {col_name} {col_def}")
+                logger.info(f"Migrated: added trades.{col_name}")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_trades_signal_id ON trades(signal_id)")
         self.conn.commit()
 
     def _now(self) -> str:
@@ -65,12 +76,13 @@ class TradeDB:
         strategy: str | None = None,
         reasoning: str | None = None,
         status: str = "submitted",
+        signal_id: str | None = None,
     ):
         self.conn.execute(
             """INSERT INTO trades
-            (timestamp, symbol, side, qty, notional, price, order_id, strategy, reasoning, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (self._now(), symbol, side, qty, notional, price, order_id, strategy, reasoning, status),
+            (timestamp, symbol, side, qty, notional, price, order_id, strategy, reasoning, status, signal_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (self._now(), symbol, side, qty, notional, price, order_id, strategy, reasoning, status, signal_id),
         )
         self.conn.commit()
 

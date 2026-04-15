@@ -3,17 +3,26 @@
 Called from run_debate.sh to bridge Python modules with bash:
   python -m trading_agent.debate_helpers context atlas
   python -m trading_agent.debate_helpers context sage
+  python -m trading_agent.debate_helpers policy_context
+  python -m trading_agent.debate_helpers market_research_context
   python -m trading_agent.debate_helpers log_debate [--scout-model X] [--sage-model X] [--brief-injected 0|1] [--brief-version N]
   python -m trading_agent.debate_helpers export
 """
 
 import json
-import sys
 import logging
+import sys
 from pathlib import Path
+from typing import Any
 
-from trading_agent.learnings import export_track_record, get_brief_version, HERMES_DIR
+from trading_agent.alpaca_client import AlpacaClient
+from trading_agent.config import load_config
+from trading_agent.learnings import HERMES_DIR, export_track_record, get_brief_version
+from trading_agent.market_research import review_portfolio_holdings
+from trading_agent.policy import StrategyPolicy, build_policy_context
 from trading_agent.scorekeeper import Scorekeeper
+from trading_agent.strategy import WATCHLIST
+from trading_agent.valuation import summarize_valuation
 
 logger = logging.getLogger(__name__)
 _project_root = Path(__file__).resolve().parent.parent.parent
@@ -24,6 +33,166 @@ def _read_file(path: Path) -> str:
     if path.exists():
         return path.read_text().strip()
     return ""
+
+
+def _load_latest_market_snapshot(project_root: Path | None = None) -> dict[str, Any] | None:
+    root = project_root or _project_root
+    market_dir = root / "data" / "market"
+    if not market_dir.exists():
+        return None
+
+    snapshots = sorted(market_dir.glob("*.json"))
+    for snapshot_path in reversed(snapshots):
+        try:
+            payload = json.loads(snapshot_path.read_text())
+        except Exception:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    return None
+
+
+def _focus_symbols(positions: list[dict[str, Any]], market_snapshot: dict[str, Any] | None) -> list[str]:
+    focus_symbols: list[str] = []
+
+    def add_symbol(value: Any) -> None:
+        symbol = str(value or "").upper().strip()
+        if symbol and symbol not in focus_symbols:
+            focus_symbols.append(symbol)
+
+    for position in positions:
+        qty = float(position.get("qty", 0.0) or 0.0)
+        if qty > 0:
+            add_symbol(position.get("symbol"))
+
+    market_research = market_snapshot.get("market_research", {}) if isinstance(market_snapshot, dict) else {}
+    for symbol in market_research.get("selected_symbols", []):
+        add_symbol(symbol)
+
+    quotes = market_snapshot.get("quotes", {}) if isinstance(market_snapshot, dict) else {}
+    for symbol in quotes:
+        add_symbol(symbol)
+
+    for symbol in WATCHLIST:
+        add_symbol(symbol)
+
+    return focus_symbols[:8]
+
+
+def load_live_positions() -> list[dict[str, Any]]:
+    client = AlpacaClient(load_config())
+    return client.get_positions()
+
+
+def load_live_portfolio_state() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    client = AlpacaClient(load_config())
+    account = client.get_account()
+    positions = client.get_positions()
+    return account, positions
+
+
+def build_policy_prompt_context(
+    *,
+    positions: list[dict[str, Any]],
+    account: dict[str, Any] | None = None,
+    project_root: Path | None = None,
+    market_snapshot: dict[str, Any] | None = None,
+) -> str:
+    snapshot = market_snapshot if market_snapshot is not None else _load_latest_market_snapshot(project_root)
+    market_regime = snapshot.get("market_regime") if isinstance(snapshot, dict) else None
+    context = build_policy_context(
+        positions=positions,
+        market_regime=market_regime,
+        account=account,
+        project_root=project_root,
+    )
+    policy = StrategyPolicy.from_context(context)
+    deployment = policy.evaluate_capital_deployment()
+    focus_symbols = _focus_symbols(context.positions, snapshot)
+
+    long_positions = []
+    for position in context.positions:
+        qty = float(position.get("qty", 0.0) or 0.0)
+        if qty > 0:
+            long_positions.append(f"- {str(position.get('symbol', '')).upper()}: {qty:.1f} shares long")
+
+    if not long_positions:
+        long_positions.append("- none")
+
+    regime_line = "unknown"
+    if isinstance(market_regime, dict):
+        label = market_regime.get("label", "unknown")
+        status = market_regime.get("status", "unknown")
+        summary = market_regime.get("summary")
+        regime_line = f"{label} (status={status})"
+        if summary:
+            regime_line += f" — {summary}"
+
+    anchor_symbol = focus_symbols[0] if focus_symbols else "SPY"
+    stock_buy = policy.allow_stock_buy(anchor_symbol)
+    naked_short = policy.allow_naked_short_sell(anchor_symbol)
+    uncovered_option = policy.allow_uncovered_option(anchor_symbol)
+
+    lines = [
+        "## Strategy Policy Context",
+        "",
+        f"Market regime seen by policy: {regime_line}",
+    ]
+
+    if deployment is not None:
+        lines.extend(
+            [
+                "",
+                "Capital deployment posture:",
+                f"- Equity: ${deployment.equity:,.2f}",
+                f"- Cash: ${deployment.cash:,.2f} ({deployment.cash_pct:.1%})",
+                f"- Invested: ${deployment.invested_value:,.2f} ({deployment.invested_pct:.1%})",
+                f"- Minimum cash reserve: {deployment.min_cash_reserve_pct:.1%}",
+                f"- Target invested floor: {deployment.target_invested_floor_pct:.1%}",
+                f"- Target cash ceiling before redeployment: {1.0 - deployment.target_invested_floor_pct:.1%}",
+                f"- Deployment posture: {'UNDERINVESTED' if deployment.is_underinvested else 'ON TARGET'}",
+                f"- Deployment bias: {deployment.bias} — {deployment.bias_summary}",
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "Long shares currently held:",
+            *long_positions,
+            "",
+            "Portfolio-level permissions:",
+            f"- Stock buys: {'ALLOWED' if stock_buy.allowed else 'BLOCKED'} — {stock_buy.reason}",
+            f"- Naked short stock: {'ALLOWED' if naked_short.allowed else 'BLOCKED'} — {naked_short.reason}",
+            f"- Uncovered options: {'ALLOWED' if uncovered_option.allowed else 'BLOCKED'} — {uncovered_option.reason}",
+        ]
+    )
+
+    if focus_symbols:
+        lines.extend(
+            [
+                "",
+                f"Focus symbols checked: {', '.join(focus_symbols)}",
+                "Per-symbol constraints:",
+            ]
+        )
+        for symbol in focus_symbols:
+            stock_sell = policy.allow_stock_sell(symbol)
+            covered_call = policy.allow_covered_call(symbol)
+            lines.append(
+                f"- {symbol}: stock sell {'ALLOWED' if stock_sell.allowed else 'BLOCKED'} — {stock_sell.reason}"
+            )
+            lines.append(
+                f"- {symbol}: covered calls {'ALLOWED' if covered_call.allowed else 'BLOCKED'} — {covered_call.reason}"
+            )
+
+    lines.extend(
+        [
+            "",
+            "Do not recommend trades that violate these constraints. If a thesis requires a blocked trade, respond with hold or a policy-compliant alternative.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def cmd_context(agent: str) -> None:
@@ -42,6 +211,187 @@ def cmd_context(agent: str) -> None:
 
     if brief:
         print(f"## Historical Performance Notes (from Hermes)\n\n{brief}")
+
+
+def build_market_research_prompt_context(
+    *,
+    project_root: Path | None = None,
+    market_snapshot: dict[str, Any] | None = None,
+) -> str:
+    snapshot = market_snapshot if market_snapshot is not None else _load_latest_market_snapshot(project_root)
+    market_research = snapshot.get("market_research", {}) if isinstance(snapshot, dict) else {}
+    market_regime = snapshot.get("market_regime") if isinstance(snapshot, dict) else None
+
+    if not market_research:
+        return (
+            "## Long Entry Strategy v1\n\n"
+            "No market research snapshot found. Do not invent a trade, but do not default to hold out of habit either — if another prompt section surfaces a specific, policy-compliant high-expected-return thesis, compare it against hold and passive beta before deciding."
+        )
+
+    regime_label = "unknown"
+    regime_summary = ""
+    if isinstance(market_regime, dict):
+        regime_label = str(market_regime.get("label", "unknown"))
+        regime_summary = str(market_regime.get("summary", "")).strip()
+
+    long_entry = market_research.get("long_entry_strategy", {})
+    deployment = market_research.get("capital_deployment", {})
+    candidates = market_research.get("candidates", [])[:5]
+    lines = [
+        "## Long Entry Strategy v1",
+        "",
+        f"Regime: {regime_label}",
+    ]
+    if regime_summary:
+        lines.append(f"Regime detail: {regime_summary}")
+
+    lines.append(
+        f"Strategy status: {long_entry.get('status', market_research.get('status', 'unknown'))}"
+    )
+    if long_entry.get("summary"):
+        lines.append(f"Strategy summary: {long_entry['summary']}")
+
+    if not candidates:
+        lines.extend(
+            [
+                "",
+                "No ranked candidates are currently setup-ready.",
+            ]
+        )
+        if deployment.get("is_underinvested"):
+            lines.append(
+                "Portfolio is still underinvested, so do not stop at cash by default — explicitly evaluate policy-compliant higher-expected-return deployment ideas, including discounted blue chips with a concrete mispricing thesis, before choosing hold."
+            )
+        else:
+            lines.append("Hold is acceptable only if fresh evidence elsewhere still fails to produce a policy-compliant buy with better expected return than cash or passive beta.")
+        return "\n".join(lines)
+
+    lines.extend(["", "Ranked candidate board:"])
+    for candidate in candidates:
+        tier = str(candidate.get("tier", "tier_3")).replace("_", " ").title()
+        setup_type = candidate.get("setup_type", "watch")
+        setup_state = "setup-ready" if candidate.get("setup_ready") else "watch-only"
+        signals = candidate.get("signals", {})
+        fundamentals = candidate.get("fundamentals") or {}
+        valuation_line = summarize_valuation(fundamentals)
+        lines.append(
+            "- "
+            f"{tier} {candidate.get('symbol', 'n/a')} | {setup_type} | {setup_state} | "
+            f"bucket {candidate.get('deployment_bucket', 'n/a')} | "
+            f"long_score {candidate.get('long_score', 'n/a')} | "
+            f"20d {signals.get('return_20d', 0.0):.1%} | "
+            f"vol {signals.get('volume_ratio', 0.0):.1f}x | "
+            f"dist to 20d high {signals.get('distance_from_high_20d', 0.0):.1%}"
+        )
+        if candidate.get("entry_trigger"):
+            lines.append(f"  trigger: {candidate['entry_trigger']}")
+        if valuation_line:
+            lines.append(f"  valuation/fundamentals: {valuation_line}")
+        else:
+            lines.append("  valuation/fundamentals: unavailable")
+        if candidate.get("summary"):
+            lines.append(f"  notes: {candidate['summary']}")
+
+    lines.extend(
+        [
+            "",
+            "Prefer long ideas from Tier 1/Tier 2 names when action is buy, but treat this board as a starting point rather than permission to stop searching.",
+            "If the portfolio is underinvested, target roughly a 30% cash reserve rather than tolerating large idle cash balances; compare the best ranked names against hold and passive beta.",
+            "When clean equity setups are weak, bonds and gold are acceptable deployment vehicles; do not default to SPY/QQQ unless they truly offer the best expected return.",
+            "Blue-chip buys are valid when you can state a concrete sale / mispricing thesis rather than generic quality arguments.",
+            "Use the valuation/fundamentals line to label each thesis explicitly: momentum, valuation rerating, both, or neither.",
+            "If no candidate is marked setup-ready, still decide whether one ranked name is buyable now on expected-return grounds; choose hold only when every plausible thesis is genuinely weaker than holding cash or passive beta.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def build_portfolio_review_prompt_context(
+    *,
+    positions: list[dict[str, Any]],
+    account: dict[str, Any] | None = None,
+    project_root: Path | None = None,
+    market_snapshot: dict[str, Any] | None = None,
+) -> str:
+    snapshot = market_snapshot if market_snapshot is not None else _load_latest_market_snapshot(project_root)
+    bars_by_symbol = snapshot.get("bars", {}) if isinstance(snapshot, dict) else {}
+    review = review_portfolio_holdings(
+        positions,
+        account=account,
+        bars_by_symbol=bars_by_symbol if isinstance(bars_by_symbol, dict) else None,
+    )
+
+    lines = [
+        "## Portfolio Review Context v1",
+        "",
+        review.get("summary", "No portfolio review available."),
+        "",
+        "Deterministic review heuristics:",
+    ]
+    for rule in review.get("heuristics", {}).get("rules", []):
+        lines.append(f"- {rule}")
+
+    holdings = review.get("holdings", [])
+    if not holdings:
+        lines.extend(["", "Current long holdings:", "- none"])
+        return "\n".join(lines)
+
+    lines.extend(["", "Current long holdings review:"])
+    for holding in holdings:
+        market_value = holding.get("market_value")
+        weight = holding.get("portfolio_weight")
+        unrealized_pl = holding.get("unrealized_pl")
+        plpc = holding.get("unrealized_plpc")
+        details = [f"shares {holding.get('shares', 0):.4g}"]
+        if market_value is not None:
+            details.append(f"mv ${market_value:,.2f}")
+        if weight is not None:
+            details.append(f"wt {weight:.1%}")
+        if unrealized_pl is not None:
+            pl_line = f"P/L ${unrealized_pl:+,.2f}"
+            if plpc is not None:
+                pl_line += f" ({plpc:+.1%})"
+            details.append(pl_line)
+
+        lines.append(f"- {holding['symbol']} | action {holding['action'].upper()} | {' | '.join(details)}")
+        lines.append(f"  technicals: {holding.get('technical_summary', 'unavailable')}")
+        lines.append(f"  valuation/fundamentals: {holding.get('valuation_summary', 'unavailable')}")
+        if holding.get("next_earnings_date"):
+            lines.append(f"  next earnings: {holding['next_earnings_date']}")
+        if holding.get("caution_flags"):
+            lines.append(f"  caution: {', '.join(holding['caution_flags'])}")
+        lines.append(f"  reason: {holding.get('reason', '')}")
+
+    lines.extend(
+        [
+            "",
+            "Use this section to evaluate current holdings alongside new buys. If you recommend buy/hold/sell elsewhere, reconcile that with these deterministic hold/trim/exit/add signals rather than ignoring existing positions.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def cmd_policy_context() -> None:
+    try:
+        account, positions = load_live_portfolio_state()
+        print(build_policy_prompt_context(account=account, positions=positions))
+    except Exception as exc:
+        logger.warning("Could not build live policy context: %s", exc)
+        print(build_policy_prompt_context(account=None, positions=[]))
+
+
+
+def cmd_market_research_context() -> None:
+    print(build_market_research_prompt_context())
+
+
+def cmd_portfolio_review_context() -> None:
+    try:
+        account, positions = load_live_portfolio_state()
+        print(build_portfolio_review_prompt_context(account=account, positions=positions))
+    except Exception as exc:
+        logger.warning("Could not build live portfolio review context: %s", exc)
+        print(build_portfolio_review_prompt_context(account=None, positions=[]))
 
 
 def cmd_log_debate(args: list[str]) -> None:
@@ -83,7 +433,10 @@ def cmd_log_debate(args: list[str]) -> None:
 
     sk = Scorekeeper()
     debate_id = sk.log_debate(
-        gpt_analysis, claude_analysis, gpt_rebuttal, consensus,
+        gpt_analysis,
+        claude_analysis,
+        gpt_rebuttal,
+        consensus,
         scout_model=scout_model,
         sage_model=sage_model,
         brief_injected=brief_injected,
@@ -109,20 +462,29 @@ def cmd_export() -> None:
     sk.close()
     print(f"Exported to {path}")
 
-
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 
     if len(sys.argv) < 2:
-        print("Usage: python -m trading_agent.debate_helpers <context|log_debate|export>", file=sys.stderr)
+        print(
+            "Usage: python -m trading_agent.debate_helpers <context|policy_context|market_research_context|portfolio_review_context|log_debate|export>",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     cmd = sys.argv[1]
+
     if cmd == "context":
         if len(sys.argv) < 3:
             print("Usage: python -m trading_agent.debate_helpers context <atlas|sage>", file=sys.stderr)
             sys.exit(1)
         cmd_context(sys.argv[2])
+    elif cmd == "policy_context":
+        cmd_policy_context()
+    elif cmd == "market_research_context":
+        cmd_market_research_context()
+    elif cmd == "portfolio_review_context":
+        cmd_portfolio_review_context()
     elif cmd == "log_debate":
         cmd_log_debate(sys.argv[2:])
     elif cmd == "export":

@@ -1,5 +1,7 @@
 import json
 import logging
+from typing import Any
+
 import requests
 
 from trading_agent.config import Config
@@ -83,4 +85,72 @@ def format_cycle_summary(
             f"  {p['symbol']}: {p['qty']} @ ${p['avg_entry_price']:.2f} "
             f"(P&L: ${p['unrealized_pl']:+.2f})"
         )
+    return "\n".join(lines)
+
+
+def _hermes_environment_tag(signal: dict[str, Any] | None) -> str:
+    environment = str((signal or {}).get("environment", "")).strip().lower()
+    if environment == "paper":
+        return "[PAPER]"
+    if environment == "live":
+        return "[LIVE]"
+    return "[UNKNOWN]"
+
+
+def _clean_text(value: Any, *, fallback: str = "n/a") -> str:
+    if value is None:
+        return fallback
+    text = str(value).strip()
+    return text or fallback
+
+
+def format_hermes_explanation_summary(
+    explanation: dict[str, Any],
+    *,
+    signal: dict[str, Any] | None = None,
+    health: dict[str, Any] | None = None,
+) -> str:
+    """Render a short Hermes/operator-facing summary from an explanation artifact.
+
+    Pure formatting only: no I/O, no notifications, no artifact reads.
+    """
+    explanation = explanation or {}
+    signal = signal or {}
+    health = health or {}
+
+    signal_id = _clean_text(explanation.get("signal_id"), fallback="unknown-signal")
+    generated_at = _clean_text(explanation.get("generated_at"))
+    streak = int(health.get("consecutive_failures", 0) or 0)
+
+    if explanation.get("status") == "failed":
+        lines = [
+            f"[HERMES] Explanation failed for {signal_id}",
+            f"Error: {_clean_text(explanation.get('error'))}",
+            f"Context: generated_at={generated_at}",
+        ]
+        if streak > 0:
+            lines.append(f"Health: explanation failure streak = {streak}")
+        return "\n".join(lines)
+
+    symbol = _clean_text(signal.get("symbol"), fallback="?").upper()
+    action = _clean_text(signal.get("action"), fallback="?").upper()
+    headline = _clean_text(explanation.get("headline"))
+
+    lines = [
+        f"[HERMES]{_hermes_environment_tag(signal)} {symbol} {action} — {headline}",
+        f"Operator take: {_clean_text(explanation.get('operator_take'))}",
+        f"Why now: {_clean_text(explanation.get('why_now'))}",
+        f"Why this trade: {_clean_text(explanation.get('why_this_trade'))}",
+        f"Sizing / why not bigger: {_clean_text(explanation.get('why_not_bigger'))}",
+    ]
+    if streak > 0:
+        lines.append(f"Health: explanation failure streak = {streak}")
+
+    main_risks = explanation.get("main_risks")
+    if isinstance(main_risks, list) and main_risks:
+        lines.append("Risks:")
+        for risk in main_risks:
+            lines.append(f"- {_clean_text(risk)}")
+
+    lines.append(f"Context: {signal_id} | {generated_at}")
     return "\n".join(lines)

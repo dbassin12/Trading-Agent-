@@ -1,9 +1,9 @@
 #!/bin/bash
 # run_debate.sh — Multi-turn debate pipeline with learning integration + provider resilience
-# Runs 3x/day: 9:00 AM (morning), 12:30 PM (midday), 3:45 PM (preclose) ET
+# Debate-only windows: 8:45 AM (premarket), 12:30 PM (midday), 3:30 PM (preclose), 3:55 PM (eod) ET
 #
 # Pipeline: guard → collect → indicators → Scout (multi-turn, fallback chain)
-#           → Sage (multi-turn) → Scout rebuttal → consensus → scorekeeper → execute
+#           → Sage (multi-turn) → Scout rebuttal → consensus → scorekeeper
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,10 +11,23 @@ cd "$PROJECT_DIR"
 
 source .venv/bin/activate
 
-LOG_DIR="$PROJECT_DIR/data/logs"
-SIGNALS_DIR="$PROJECT_DIR/data/signals"
-HERMES_DIR="$PROJECT_DIR/data/hermes"
-STATE_DIR="$PROJECT_DIR/data/state"
+# Portability: macOS ships without GNU `timeout`. Prefer `timeout`, fall back
+# to `gtimeout` (brew coreutils), otherwise fail loudly so the user installs it.
+if command -v timeout >/dev/null 2>&1; then
+    TIMEOUT_BIN="timeout"
+elif command -v gtimeout >/dev/null 2>&1; then
+    TIMEOUT_BIN="gtimeout"
+else
+    echo "ERROR: neither 'timeout' nor 'gtimeout' found on PATH." >&2
+    echo "Install GNU coreutils: brew install coreutils" >&2
+    exit 1
+fi
+
+DATA_DIR="$PROJECT_DIR/data"
+LOG_DIR="$DATA_DIR/logs"
+SIGNALS_DIR="$DATA_DIR/signals"
+HERMES_DIR="$DATA_DIR/hermes"
+STATE_DIR="$DATA_DIR/state"
 mkdir -p "$LOG_DIR" "$SIGNALS_DIR" "$HERMES_DIR" "$STATE_DIR"
 
 LOG_FILE="$LOG_DIR/debate-$(date +%Y-%m-%d-%H%M).log"
@@ -22,7 +35,13 @@ TODAY=$(date +%Y-%m-%d)
 MAX_TURNS=5
 
 # Debate mode from env or default
-DEBATE_MODE="${DEBATE_MODE:-morning}"
+DEBATE_MODE="${DEBATE_MODE:-premarket}"
+case "$DEBATE_MODE" in
+    morning) DEBATE_MODE="premarket" ;;
+    end_of_day|end-of-day) DEBATE_MODE="eod" ;;
+esac
+
+RUN_EXECUTION="${RUN_EXECUTION:-0}"
 
 # Track which models actually ran (for scorekeeper)
 SCOUT_MODEL=""
@@ -80,12 +99,35 @@ emit_activity() {
 try_model() {
     local via="$1" model="$2" prompt="$3" outfile="$4"
     if [ "$via" = "claude-cli" ]; then
-        echo "$prompt" | timeout 300 claude -p --model "$model" --max-turns "$MAX_TURNS" \
-            > "$outfile" 2>> "$LOG_FILE"
-    elif [ "$via" = "scout" ]; then
-        echo "$prompt" | timeout 300 "$HOME/.openclaw/workspace/scripts/openclaw-claude.sh" \
-            --agent scout --model "$model" --max-turns "$MAX_TURNS" --stdin --quiet \
-            > "$outfile" 2>> "$LOG_FILE"
+        # Disable tools: Sage's critique only needs the inline Scout analysis and
+        # technical data in the prompt. With tools enabled, Opus burns all 5 turns
+        # on exploration and exits with "Reached max turns" before producing JSON.
+        echo "$prompt" | "$TIMEOUT_BIN" 300 claude -p --model "$model" --max-turns "$MAX_TURNS" \
+            --tools "" > "$outfile" 2>> "$LOG_FILE"
+    elif [ "$via" = "openclaw" ]; then
+        # $model is the OpenClaw agent id (e.g. "scout"). Model routing/fallback
+        # happens inside OpenClaw via the agent's own agent.json config.
+        # Capture the full stream first: OpenClaw can emit logs before/after the JSON
+        # envelope, and timeout/openclaw may exit non-zero even after producing a
+        # usable payload. Treat a valid extracted outfile as success; otherwise fail.
+        local rawfile status
+        rawfile=$(mktemp "${TMPDIR:-/tmp}/openclaw.${model}.XXXXXX")
+        set +e
+        "$TIMEOUT_BIN" 300 openclaw agent --agent "$model" --message "$prompt" --local --json > "$rawfile" 2>&1
+        status=$?
+        set -e
+
+        if python "$PROJECT_DIR/scripts/_openclaw_extract.py" "$rawfile" "$outfile" >> "$LOG_FILE" 2>&1; then
+            rm -f "$rawfile"
+            return 0
+        fi
+
+        echo "openclaw wrapper failed for $model (exit=$status)" >> "$LOG_FILE"
+        rm -f "$rawfile"
+        if [ "$status" -ne 0 ]; then
+            return "$status"
+        fi
+        return 1
     else
         return 1
     fi
@@ -187,7 +229,7 @@ else:
 
         # Recovery probe: try a lightweight Sage ping (1 turn, 30s timeout)
         log "Kill switch active (${KS_REASON}) — attempting recovery probe..."
-        if echo "Reply with OK" | timeout 30 claude -p --model opus --max-turns 1 > /dev/null 2>> "$LOG_FILE"; then
+        if echo "Reply with OK" | "$TIMEOUT_BIN" 30 claude -p --model opus --max-turns 1 > /dev/null 2>> "$LOG_FILE"; then
             log "Recovery probe succeeded — clearing kill switch"
             rm -f "$KILL_SWITCH_FILE"
             emit_telemetry "recovered" "Kill switch cleared after recovery probe" \
@@ -207,7 +249,7 @@ fi
 
 # ─── Stage 0: Hermes Guard (BEFORE everything else) ───────────────────────────
 
-log "Stage 0/8: Running Hermes guard..."
+log "Stage 0/9: Running Hermes guard..."
 GUARD_RESULT=$(python -m trading_agent.hermes_guard 2>> "$LOG_FILE" || echo '{"status":"error"}')
 GUARD_STATUS=$(echo "$GUARD_RESULT" | python -c "import sys,json; print(json.load(sys.stdin).get('status','error'))")
 log "Hermes guard: $GUARD_STATUS"
@@ -269,7 +311,7 @@ emit_telemetry "start" "$DEBATE_MODE debate cycle starting" \
 
 # ─── Stage 1: Collect market data ────────────────────────────────────────────
 
-log "Stage 1/8: Collecting market data..."
+log "Stage 1/9: Collecting market data..."
 if ! python -m trading_agent.collector >> "$LOG_FILE" 2>&1; then
     log "FAILED: collector"
     notify_failure "collector"
@@ -280,7 +322,7 @@ log "Stage 1 complete: data/market/$TODAY.json"
 
 # ─── Stage 2: Compute technical indicators ───────────────────────────────────
 
-log "Stage 2/8: Computing technical indicators..."
+log "Stage 2/9: Computing technical indicators..."
 if ! python -m trading_agent.technical >> "$LOG_FILE" 2>&1; then
     log "FAILED: technical"
     notify_failure "technical"
@@ -291,10 +333,16 @@ log "Stage 2 complete: data/signals/technical.json"
 
 # ─── Load data + learnings context ───────────────────────────────────────────
 
-MARKET_DATA=$(cat "data/market/$TODAY.json" | python -c "
-import sys, json
-d = json.load(sys.stdin)
-out = {'date': d['date'], 'quotes': d.get('quotes', {})}
+MARKET_DATA=$(python -c "
+import json
+from pathlib import Path
+d = json.loads(Path('data/market/$TODAY.json').read_text())
+out = {
+    'date': d['date'],
+    'quotes': d.get('quotes', {}),
+    'market_regime': d.get('market_regime', {}),
+    'market_research': d.get('market_research', {}),
+}
 bars = {}
 for sym, b in d.get('bars', {}).items():
     bars[sym] = b[-5:] if len(b) > 5 else b
@@ -302,7 +350,24 @@ out['recent_bars'] = bars
 print(json.dumps(out))
 ")
 
+RESEARCH_CANDIDATES=$(python -c "
+import json
+from pathlib import Path
+d = json.loads(Path('data/market/$TODAY.json').read_text())
+print(json.dumps(d.get('market_research', {})))
+")
+
+MARKET_REGIME=$(python -c "
+import json
+from pathlib import Path
+d = json.loads(Path('data/market/$TODAY.json').read_text())
+print(json.dumps(d.get('market_regime', d.get('market_research', {}).get('regime', {}))))
+")
+
 TECHNICAL_DATA=$(cat "data/signals/technical.json")
+POLICY_CONTEXT=$(python -m trading_agent.debate_helpers policy_context 2>/dev/null || echo "")
+LONG_ENTRY_CONTEXT=$(python -m trading_agent.debate_helpers market_research_context 2>/dev/null || echo "")
+PORTFOLIO_REVIEW_CONTEXT=$(python -m trading_agent.debate_helpers portfolio_review_context 2>/dev/null || echo "")
 
 # Build context based on brief injection decision
 ATLAS_CONTEXT=""
@@ -314,23 +379,27 @@ fi
 
 # Mode-specific system context
 case "$DEBATE_MODE" in
-    morning)
-        MODE_CONTEXT="Focus: Analyze for the trading day ahead. Overnight gaps, pre-market volume, sector setup. Set the day's thesis."
+    premarket)
+        MODE_CONTEXT="Focus: Premarket setup. Analyze the trading day ahead: overnight gaps, pre-market volume, sector setup, and opening-risk posture. Set the day's thesis without placing a trade yet."
         ;;
     midday)
-        MODE_CONTEXT="Focus: Reassess the morning thesis. What changed? Should we enter, hold, or exit? Look at volume and momentum shifts."
+        MODE_CONTEXT="Focus: Midday reassessment. What changed from the premarket thesis? Should we prepare to enter, hold, trim, or stay flat? Look at volume and momentum shifts."
         ;;
     preclose)
-        MODE_CONTEXT="Focus: Final 15-minute decision. Close positions or hold overnight? End-of-day flow, after-hours risk, and overnight catalysts."
+        MODE_CONTEXT="Focus: Preclose decision. Final intraday setup before the close: closing flow, liquidity conditions, and whether an intraday signal still merits action before the end-of-day window."
+        ;;
+    eod)
+        MODE_CONTEXT="Focus: End-of-day / overnight risk management. Decide whether to carry, reduce, exit, or establish an overnight position based on closing flow, after-hours catalysts, and overnight gap risk."
         ;;
     *)
-        MODE_CONTEXT=""
+        echo "ERROR: unsupported DEBATE_MODE '$DEBATE_MODE'. Use premarket, midday, preclose, or eod." >&2
+        exit 1
         ;;
 esac
 
 # ─── Stage 3: Scout — multi-turn analysis (with fallback) ──────────────────
 
-log "Stage 3/8: Scout analyzing market (up to $MAX_TURNS turns)..."
+log "Stage 3/9: Scout analyzing market (up to $MAX_TURNS turns)..."
 
 ATLAS_SYSTEM=""
 if [ -n "$ATLAS_CONTEXT" ]; then
@@ -345,19 +414,44 @@ $MODE_CONTEXT
 
 You have access to tools to read files and search for information. Use them.
 Think step by step. Take multiple turns to reason through this properly.
+Your objective is highest expected return subject to policy compliance — not minimizing regret, not sounding prudent, and not defaulting to passive beta.
 
 Your job:
 1. Study the market data and technical indicators carefully
 2. Look for patterns, divergences, and anomalies
 3. Consider macro context and sector rotation
 4. Assess risk/reward ratio for each potential trade
-5. Form a thesis with clear reasoning
+5. Actively compare at least 3 plausible buy candidates when that many exist across the research list / long-entry board
+6. For any blue-chip buy, require a specific sale / mispricing thesis (e.g. overreaction, valuation disconnect, temporary sentiment dislocation, or underappreciated catalyst) rather than generic quality-company hand-waving
+7. Treat hold as an earned conclusion only after explaining why the best policy-compliant buy candidate still has worse expected return than holding cash and worse expected return than lazy SPY/QQQ beta
+8. Form a thesis with clear reasoning and pick the single best action
+
+Important behavioral rules:
+- Do not hide in SPY, QQQ, or hold just because they feel safer.
+- If the portfolio is underinvested in a risk-on or constructive tape, search harder for a real buy before settling on hold.
+- An imperfect setup is not enough by itself to reject a trade; decide whether the imperfection is small enough that expected return is still attractive.
+- Your reasoning must include a ranked shortlist of the best buy ideas you considered and why the winner beats the alternatives.
 
 Market data:
 $MARKET_DATA
 
 Technical indicators:
 $TECHNICAL_DATA
+
+Research candidates:
+$RESEARCH_CANDIDATES
+
+Long-entry candidate board:
+$LONG_ENTRY_CONTEXT
+
+Current portfolio review:
+$PORTFOLIO_REVIEW_CONTEXT
+
+Market regime:
+$MARKET_REGIME
+
+Policy constraints you must obey:
+$POLICY_CONTEXT
 ${ATLAS_SYSTEM}
 
 After your analysis, output your FINAL conclusion as a JSON block:
@@ -383,7 +477,7 @@ log "Stage 3 complete: Scout ($SCOUT_MODEL) analysis saved"
 
 # ─── Stage 4: Sage (Claude Opus) — multi-turn critique ──────────────────────
 
-log "Stage 4/8: Sage critiquing Scout (up to $MAX_TURNS turns)..."
+log "Stage 4/9: Sage critiquing Scout (up to $MAX_TURNS turns)..."
 
 GPT_ANALYSIS=$(cat "$SIGNALS_DIR/gpt_analysis.json")
 ATLAS_REASONING=$(cat "$SIGNALS_DIR/atlas_full_reasoning.txt" 2>/dev/null || echo "$GPT_ANALYSIS")
@@ -401,13 +495,21 @@ $MODE_CONTEXT
 
 You have access to tools to read files and search for information. Use them.
 Think step by step. Take multiple turns to reason through this properly.
+Your role is to improve decision quality, not to reward caution for its own sake.
 
 Your job:
 1. Read Scout's FULL analysis and reasoning carefully
 2. Identify weak assumptions, logical gaps, and overlooked risks
 3. Consider what could go wrong — tail risks, liquidity issues, macro shifts
-4. Form your own independent thesis
-5. Be honest — if Scout is right, say so. Don't be contrarian for the sake of it.
+4. Form your own independent thesis with the best policy-compliant alternative
+5. If you reject Scout's preferred buy, propose the next-best higher-expected-return compliant buy instead of lazily collapsing to hold
+6. Hold is allowed only when you can explain why every plausible candidate buy is inferior to both cash/hold and passive beta
+7. Be honest — if Scout is right, say so. Don't be contrarian for the sake of it.
+
+Important behavioral rules:
+- Do not auto-prefer SPY/QQQ/hold just because they have lower regret.
+- If a blue-chip long is attractive, require a concrete mispricing or sale thesis; if Scout's blue-chip thesis is weak, replace it with a stronger candidate rather than merely vetoing risk.
+- Your reasoning must rank the best alternatives you considered and explain why your final pick has the highest expected return after risk-adjustment.
 
 Scout's structured position:
 $GPT_ANALYSIS
@@ -417,6 +519,21 @@ $ATLAS_REASONING
 
 Technical indicators:
 $TECHNICAL_DATA
+
+Research candidates:
+$RESEARCH_CANDIDATES
+
+Long-entry candidate board:
+$LONG_ENTRY_CONTEXT
+
+Current portfolio review:
+$PORTFOLIO_REVIEW_CONTEXT
+
+Market regime:
+$MARKET_REGIME
+
+Policy constraints you must obey:
+$POLICY_CONTEXT
 ${SAGE_SYSTEM}
 
 After your critique, output your FINAL conclusion as a JSON block:
@@ -430,19 +547,36 @@ After your critique, output your FINAL conclusion as a JSON block:
 \`\`\`"
 
 if ! run_sage "$CLAUDE_PROMPT" "$SIGNALS_DIR/sage_raw.txt"; then
-    log "FATAL: Sage (Opus) failed — no fallback (GPT-vs-GPT is theater)"
+    log "Sage (Opus) failed — activating kill switch and emitting synthetic hold consensus"
+    # Policy stays from RESILIENCE.md: no LLM fallback for Sage (GPT-vs-GPT is theater).
+    # But instead of exiting silently, synthesize a stub Sage analysis so the
+    # downstream consensus + scorekeeper stages still run. Consensus will see the
+    # kill switch active and return `blocked`, producing a visible debate row
+    # recording that Sage was unavailable — otherwise this failure mode is
+    # invisible to the scorekeeper and the Hermes learning loop.
     activate_kill_switch "Sage (Opus) unavailable"
-    emit_telemetry "failure" "Sage (opus) unavailable — kill switch activated" \
+    SAGE_MODEL="unavailable"
+    SAGE_UNAVAILABLE=1
+    cat > "$SIGNALS_DIR/claude_analysis.json" <<'SAGEJSON'
+{
+  "action": "hold",
+  "symbol": "NONE",
+  "confidence": 0.0,
+  "reasoning": "Sage unavailable — synthetic hold emitted by run_debate.sh to preserve scorekeeper visibility"
+}
+SAGEJSON
+    : > "$SIGNALS_DIR/sage_full_reasoning.txt"
+    : > "$SIGNALS_DIR/sage_raw.txt"
+    emit_telemetry "failure" "Sage (opus) unavailable — kill switch activated, continuing to log synthetic hold" \
         "{\"stage\": \"sage_critique\", \"error\": \"claude_cli_timeout\"}"
-    exit 1
+else
+    extract_json "$SIGNALS_DIR/sage_raw.txt" "$SIGNALS_DIR/sage_full_reasoning.txt" "$SIGNALS_DIR/claude_analysis.json"
+    log "Stage 4 complete: Sage ($SAGE_MODEL) critique saved"
 fi
-
-extract_json "$SIGNALS_DIR/sage_raw.txt" "$SIGNALS_DIR/sage_full_reasoning.txt" "$SIGNALS_DIR/claude_analysis.json"
-log "Stage 4 complete: Sage ($SAGE_MODEL) critique saved"
 
 # ─── Stage 5: Scout rebuttal — multi-turn ───────────────────────────────────
 
-log "Stage 5/8: Scout rebutting Sage's critique..."
+log "Stage 5/9: Scout rebutting Sage's critique..."
 
 CLAUDE_ANALYSIS=$(cat "$SIGNALS_DIR/claude_analysis.json")
 SAGE_REASONING=$(cat "$SIGNALS_DIR/sage_full_reasoning.txt" 2>/dev/null || echo "$CLAUDE_ANALYSIS")
@@ -457,7 +591,14 @@ Think through this carefully — you can use tools to pull additional data if ne
 2. Identify which criticisms are valid vs unfounded
 3. If Sage makes a good point, update your position — don't be stubborn
 4. If you can defend your thesis with additional evidence, do so
-5. Form your FINAL position
+5. End with a ranked best-buy decision among the serious candidates you considered
+6. Only choose hold if you can state the concrete blocker that makes every plausible buy inferior to both hold and passive beta
+7. If a discounted blue-chip is your final pick, state the exact mispricing / sale thesis that makes it buyable now
+8. Form your FINAL position
+
+Important behavioral rules:
+- Do not retreat to SPY/QQQ/hold without proving it beats the named alternatives on expected return.
+- If the account is materially underinvested, your default posture should be to find the best compliant deployment candidate, not to rationalize inertia.
 
 Your original analysis:
 $GPT_ANALYSIS
@@ -467,6 +608,21 @@ $CLAUDE_ANALYSIS
 
 Sage's full reasoning:
 $SAGE_REASONING
+
+Research candidates:
+$RESEARCH_CANDIDATES
+
+Long-entry candidate board:
+$LONG_ENTRY_CONTEXT
+
+Current portfolio review:
+$PORTFOLIO_REVIEW_CONTEXT
+
+Market regime:
+$MARKET_REGIME
+
+Policy constraints you must obey:
+$POLICY_CONTEXT
 
 Output your FINAL position as a JSON block:
 \`\`\`json
@@ -478,21 +634,33 @@ Output your FINAL position as a JSON block:
 }
 \`\`\`"
 
-if ! run_scout_with_fallback "$REBUTTAL_PROMPT" "$SIGNALS_DIR/rebuttal_raw.txt"; then
+if [ "${SAGE_UNAVAILABLE:-0}" = "1" ]; then
+    log "Skipping Scout rebuttal because Sage was unavailable — synthesizing hold rebuttal"
+    cat > "$SIGNALS_DIR/gpt_rebuttal.json" <<'REBUTTALJSON'
+{
+  "action": "hold",
+  "symbol": "NONE",
+  "confidence": 0.0,
+  "reasoning": "Scout rebuttal skipped because Sage was unavailable"
+}
+REBUTTALJSON
+    : > "$SIGNALS_DIR/atlas_rebuttal_reasoning.txt"
+    : > "$SIGNALS_DIR/rebuttal_raw.txt"
+elif ! run_scout_with_fallback "$REBUTTAL_PROMPT" "$SIGNALS_DIR/rebuttal_raw.txt"; then
     log "FATAL: All Scout models failed on rebuttal"
     activate_kill_switch "All Scout models failed on rebuttal"
     emit_telemetry "failure" "All Scout models failed on rebuttal" \
         "{\"stage\": \"scout_rebuttal\", \"error\": \"all_models_failed\"}"
     exit 1
+else
+    extract_json "$SIGNALS_DIR/rebuttal_raw.txt" "$SIGNALS_DIR/atlas_rebuttal_reasoning.txt" "$SIGNALS_DIR/gpt_rebuttal.json"
+    log "Stage 5 complete: Scout rebuttal saved"
 fi
-
-extract_json "$SIGNALS_DIR/rebuttal_raw.txt" "$SIGNALS_DIR/atlas_rebuttal_reasoning.txt" "$SIGNALS_DIR/gpt_rebuttal.json"
-log "Stage 5 complete: Scout rebuttal saved"
 
 # ─── Stage 6: Consensus (code-enforced) ─────────────────────────────────────
 
-log "Stage 6/8: Running consensus algorithm..."
-if ! python -m trading_agent.consensus >> "$LOG_FILE" 2>&1; then
+log "Stage 6/9: Running consensus algorithm..."
+if ! python -m trading_agent.consensus --mode "$DEBATE_MODE" >> "$LOG_FILE" 2>&1; then
     log "FAILED: consensus"
     notify_failure "consensus"
     emit_telemetry "failure" "Consensus algorithm failed" "{\"stage\": \"consensus\"}"
@@ -502,7 +670,7 @@ log "Stage 6 complete: consensus decision saved"
 
 # ─── Stage 7: Log to scorekeeper ────────────────────────────────────────────
 
-log "Stage 7/8: Logging debate to scorekeeper..."
+log "Stage 7/9: Logging debate to scorekeeper..."
 DEBATE_RESULT=$(python -m trading_agent.debate_helpers log_debate \
     --scout-model "$SCOUT_MODEL" \
     --sage-model "$SAGE_MODEL" \
@@ -515,37 +683,74 @@ log "Stage 7 complete: debate #$DEBATE_ID logged to scorekeeper"
 # Export track record for Hermes
 python -m trading_agent.debate_helpers export 2>> "$LOG_FILE" || true
 
-# ─── Stage 8: Execute if trade signal ────────────────────────────────────────
+# ─── Stage 8: Execution handoff / optional execution ─────────────────────────
 
-log "Stage 8/8: Checking consensus for trade execution..."
+log "Stage 8/9: Evaluating execution handoff..."
 
 CONSENSUS=$(cat "$SIGNALS_DIR/consensus.json")
 ACTION=$(echo "$CONSENSUS" | python -c "import sys,json; print(json.load(sys.stdin)['decision']['action'])")
 
-if [ "$ACTION" = "trade" ]; then
-    log "TRADE signal — executing via main cycle..."
-    python -m trading_agent.main >> "$LOG_FILE" 2>&1 || true
-    log "Execution complete"
+if [ "$RUN_EXECUTION" = "1" ] && [ "$ACTION" = "trade" ]; then
+    log "TRADE signal — RUN_EXECUTION=1 so executing consensus order now..."
+    python -m trading_agent.execute_consensus --mode "$DEBATE_MODE" "$SIGNALS_DIR/latest_signal.json" >> "$LOG_FILE" 2>&1 || true
+    log "Execution step complete"
+elif [ "$ACTION" = "trade" ]; then
+    log "TRADE signal recorded for later execution window (debate-only mode)"
 else
-    log "No trade: $ACTION"
+    log "No trade handoff required: $ACTION"
 fi
+
+# ─── Stage 9: Opus explanation (read-only, non-authoritative) ───────────────
+
+log "Stage 9/9: Opus explanation"
+python -m trading_agent.explanation_builder >> "$LOG_FILE" 2>&1 || true
 
 # ─── Summary + notifications ────────────────────────────────────────────────
 
-SUMMARY=$(python -c "
+SUMMARY=$(python - <<PY
 import json
-c = json.loads(open('$SIGNALS_DIR/consensus.json').read())
-d = c['decision']
-print(f'Debate #{$DEBATE_ID} ({c[\"date\"]} $DEBATE_MODE)')
-print(f'Scout ($SCOUT_MODEL): {d[\"gpt_action\"]} ({d[\"gpt_confidence\"]:.0%})')
-print(f'Sage ($SAGE_MODEL): {d[\"claude_action\"]} ({d[\"claude_confidence\"]:.0%})')
-print(f'Convergence: {d[\"convergence\"]}')
-print(f'Decision: {d[\"action\"].upper()} — {d[\"reason\"]}')
-if $BRIEF_INJECTED:
-    print(f'Coaching: active (v{$BRIEF_VERSION})')
-else:
-    print(f'Coaching: off')
-")
+from pathlib import Path
+
+from trading_agent.notifier import format_hermes_explanation_summary
+
+consensus = json.loads(Path("$SIGNALS_DIR/consensus.json").read_text())
+d = consensus["decision"]
+summary = None
+explanation_path = Path("$DATA_DIR/explanations/latest_explanation.json")
+
+if explanation_path.exists():
+    try:
+        explanation = json.loads(explanation_path.read_text())
+        if explanation.get("status") == "ok" and explanation.get("signal_id") == consensus.get("signal_id"):
+            summary = format_hermes_explanation_summary(
+                explanation,
+                signal={
+                    "environment": "paper" if "${ALPACA_PAPER:-1}" not in {"0", "false", "False"} else "live",
+                    "symbol": d.get("symbol"),
+                    "action": d.get("side") or d.get("action"),
+                },
+            )
+    except Exception:
+        summary = None
+
+if not summary:
+    lines = [
+        f'Debate #{$DEBATE_ID} ({consensus["date"]} $DEBATE_MODE)',
+        f'Scout ($SCOUT_MODEL): {d["gpt_action"]} ({d["gpt_confidence"]:.0%})',
+        f'Sage ($SAGE_MODEL): {d["claude_action"]} ({d["claude_confidence"]:.0%})',
+        f'Convergence: {d["convergence"]}',
+        f'Decision: {d["action"].upper()} — {d["reason"]}',
+        f'Symbol: {d.get("symbol") or "n/a"}',
+    ]
+    if $BRIEF_INJECTED:
+        lines.append(f'Coaching: active (v{$BRIEF_VERSION})')
+    else:
+        lines.append('Coaching: off')
+    summary = "\n".join(lines)
+
+print(summary)
+PY
+)
 
 log "$SUMMARY"
 
@@ -560,7 +765,8 @@ emit_telemetry "success" "Debate #$DEBATE_ID: $ACTION ${SYMBOL} (Scout+Sage)" \
 # Activity feed
 DECISION_LINE="Trading debate ($DEBATE_MODE): $ACTION"
 if [ "$ACTION" = "trade" ] && [ -n "$SYMBOL" ]; then
-    DECISION_LINE="Trading debate ($DEBATE_MODE): ${ACTION^^} $SYMBOL — Scout+Sage ($(python -c "print(f'{($SCOUT_CONF + $SAGE_CONF) / 2:.0%}')" 2>/dev/null || echo '?') confidence)"
+    ACTION_LABEL=$(printf '%s' "$ACTION" | tr '[:lower:]' '[:upper:]')
+    DECISION_LINE="Trading debate ($DEBATE_MODE): $ACTION_LABEL $SYMBOL — Scout+Sage ($(python -c "print(f'{($SCOUT_CONF + $SAGE_CONF) / 2:.0%}')" 2>/dev/null || echo '?') confidence)"
 fi
 emit_activity "$DECISION_LINE"
 
@@ -568,6 +774,7 @@ emit_activity "$DECISION_LINE"
 curl -s -X POST "http://localhost:7777/api/trading/signals" \
     -H "Content-Type: application/json" \
     -d @"$SIGNALS_DIR/consensus.json" 2>/dev/null || true
+python -m trading_agent.sync_portfolio >> "$LOG_FILE" 2>&1 || true
 
 # Send notification
 if [ -f "$HOME/.openclaw/workspace/scripts/notify.sh" ]; then
