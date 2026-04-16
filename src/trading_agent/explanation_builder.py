@@ -16,7 +16,6 @@ See docs/OPUS_EXPLANATION_INPUT_SCHEMA.md for the authoritative schema.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,13 +62,13 @@ Hard constraints (CRITICAL — read carefully):
 - If decision.action is "hold" or "blocked", reframe: "why_this_trade" becomes why we held; "why_not_bigger" can be "n/a — no trade was placed".
 """
 
-_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
-
-
 def _extract_json_object(raw: str) -> dict[str, Any] | None:
-    """Best-effort JSON extraction. First try strict parse; then find the first
-    `{...}` block in the response (robust to Opus's occasional preamble like
-    `★ Insight ───` blocks). Returns None if nothing parses.
+    """Best-effort JSON extraction.
+
+    First try strict parse; then scan for any `{` offset and ask the JSON
+    decoder to parse from that point. This is more robust than a greedy regex
+    because Opus preambles can themselves contain literal `{` / `}` characters
+    when describing the output contract.
     """
     cleaned = raw.strip()
     try:
@@ -77,14 +76,16 @@ def _extract_json_object(raw: str) -> dict[str, Any] | None:
         return candidate if isinstance(candidate, dict) else None
     except json.JSONDecodeError:
         pass
-    match = _JSON_OBJECT_RE.search(cleaned)
-    if not match:
-        return None
-    try:
-        candidate = json.loads(match.group(0))
-        return candidate if isinstance(candidate, dict) else None
-    except json.JSONDecodeError:
-        return None
+
+    decoder = json.JSONDecoder()
+    for start in (idx for idx, char in enumerate(cleaned) if char == "{"):
+        try:
+            candidate, _end = decoder.raw_decode(cleaned[start:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(candidate, dict):
+            return candidate
+    return None
 
 
 def _now_iso() -> str:

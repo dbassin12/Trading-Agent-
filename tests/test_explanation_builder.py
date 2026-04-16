@@ -354,6 +354,30 @@ def test_run_explanation_extracts_json_from_preamble(monkeypatch):
     assert out["headline"] == "Reduced-size AMZN buy"
 
 
+def test_run_explanation_extracts_json_when_preamble_mentions_literal_braces(monkeypatch):
+    """Regression: prose like `first char `{`, last char `}`` should not confuse extraction."""
+    packet = _build_packet()
+    opus_output = {
+        "headline": "Reduced-size MSFT buy",
+        "what_happened": "x",
+        "why_this_trade": "x",
+        "why_now": "x",
+        "why_not_bigger": "x",
+        "main_risks": ["x"],
+        "operator_take": "x",
+    }
+    preamble = (
+        "This is an explanation-agent invocation with a hard constraint: "
+        "output must be pure JSON, first char `{`, last char `}`.\n\n"
+    )
+    raw = preamble + json.dumps(opus_output)
+
+    monkeypatch.setattr(explanation_builder, "_invoke_claude", lambda p, t: _completed(raw))
+    out = explanation_builder.run_explanation(packet)
+    assert out["status"] == "ok"
+    assert out["headline"] == "Reduced-size MSFT buy"
+
+
 def test_run_explanation_nonzero_exit(monkeypatch):
     packet = _build_packet()
 

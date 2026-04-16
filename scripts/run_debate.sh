@@ -177,18 +177,7 @@ run_sage() {
 
 extract_json() {
     local raw_file="$1" reasoning_file="$2" json_file="$3"
-    python -c "
-import json, re
-raw = open('$raw_file').read()
-open('$reasoning_file', 'w').write(raw)
-match = re.search(r'\{[^{}]*\"action\"[^{}]*\"confidence\"[^{}]*\}', raw, re.DOTALL)
-if match:
-    data = json.loads(match.group())
-    open('$json_file', 'w').write(json.dumps(data, indent=2))
-else:
-    fallback = {'action': 'hold', 'symbol': 'SPY', 'confidence': 0.3, 'reasoning': 'Could not parse structured output'}
-    open('$json_file', 'w').write(json.dumps(fallback, indent=2))
-" >> "$LOG_FILE" 2>&1
+    python "$PROJECT_DIR/scripts/_extract_json.py" "$raw_file" "$reasoning_file" "$json_file" >> "$LOG_FILE" 2>&1
 }
 
 # ─── Pre-check: Kill switch early exit ─────────────────────────────────────────
