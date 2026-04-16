@@ -16,7 +16,7 @@ import argparse
 import hashlib
 import json
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -56,6 +56,7 @@ class DebatePosition:
     confidence: float  # 0.0 to 1.0
     reasoning: str
     model: str  # "gpt-5.4" or "claude-opus"
+    alternatives: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -71,16 +72,33 @@ class ConsensusDecision:
     gpt_confidence: float
     claude_confidence: float
     convergence: str  # "agreed", "gpt_converged", "disagreed"
+    ranked_alternatives: list[dict] = field(default_factory=list)
+    ladder_trace: list[str] = field(default_factory=list)
 
 
 def parse_analysis(data: dict, model: str) -> DebatePosition:
     """Parse an AI analysis JSON into a DebatePosition."""
+    symbol = data.get("symbol", "SPY")
+    raw_alts = data.get("ranked_alternatives") or []
+    alternatives = []
+    for alt in raw_alts:
+        alt_symbol = (alt.get("symbol") or "").upper().strip()
+        if not alt_symbol or alt_symbol == symbol.upper():
+            continue
+        alternatives.append({
+            "symbol": alt_symbol,
+            "action": (alt.get("action") or "hold").lower(),
+            "confidence": max(0.0, min(1.0, float(alt.get("confidence", 0.0)))),
+            "deployment_bucket": alt.get("deployment_bucket") or "other",
+            "reason": alt.get("reason") or "",
+        })
     return DebatePosition(
         action=data.get("action", "hold").lower(),
-        symbol=data.get("symbol", "SPY"),
+        symbol=symbol,
         confidence=float(data.get("confidence", 0.0)),
         reasoning=data.get("reasoning", ""),
         model=model,
+        alternatives=alternatives,
     )
 
 
@@ -105,6 +123,24 @@ def _clamp(value: float, lo: float = 0.0, hi: float = 1.0) -> float:
 
 def _to_view(position: DebatePosition) -> DebateView:
     return DebateView(action=position.action, symbol=position.symbol, confidence=position.confidence)
+
+
+def _merge_alternatives(primary_symbol: str, sources: list[list[dict]]) -> list[dict]:
+    """Merge alternative lists from debate positions, dedupe by symbol.
+
+    Order: sage first (contrarian), then rebuttal, then initial scout.
+    First occurrence of each symbol wins. Primary symbol is excluded.
+    """
+    seen = {primary_symbol.upper()}
+    merged: list[dict] = []
+    for source in sources:
+        for alt in source:
+            sym = alt["symbol"].upper()
+            if sym in seen:
+                continue
+            seen.add(sym)
+            merged.append(alt)
+    return merged
 
 
 def normalize_signal_mode(mode: str | None) -> str:
@@ -232,6 +268,11 @@ def build_consensus(
         claude.confidence = _clamp(claude.confidence + sage_adj)
         gpt_initial.confidence = _clamp(gpt_initial.confidence + atlas_adj)
 
+    candidate_ladder = _merge_alternatives(
+        primary_symbol=gpt_final.symbol,
+        sources=[claude.alternatives, gpt_final.alternatives, gpt_initial.alternatives],
+    )
+
     outcome = decide_size(
         gpt_initial=_to_view(gpt_initial),
         gpt_final=_to_view(gpt_final),
@@ -239,6 +280,7 @@ def build_consensus(
         kill_switch_active=kill_switch_active,
         capital_deployment=capital_deployment,
         deployment_candidates=deployment_candidates,
+        candidate_ladder=candidate_ladder,
     )
 
     return ConsensusDecision(
@@ -252,6 +294,8 @@ def build_consensus(
         gpt_confidence=gpt_final.confidence,
         claude_confidence=claude.confidence,
         convergence=outcome.convergence,
+        ranked_alternatives=candidate_ladder,
+        ladder_trace=list(outcome.ladder_trace),
     )
 
 

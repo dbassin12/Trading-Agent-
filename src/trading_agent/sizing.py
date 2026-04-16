@@ -10,7 +10,9 @@ parses raw JSON, applies Hermes confidence adjustments, then delegates the
 actual action/multiplier choice to `decide_size`.
 """
 
-from dataclasses import dataclass
+import logging
+import os
+from dataclasses import dataclass, field
 from typing import Any
 
 # --- Confidence thresholds ---
@@ -37,6 +39,16 @@ DEPLOYMENT_SIZE_DEPLOY = 0.25
 DEPLOYMENT_SIZE_WATCHFUL = 0.20
 DEPLOYMENT_SIZE_DEFAULT = 0.15
 
+# --- Ladder cascade thresholds (stricter than primary) ---
+LADDER_MIN_ACTIONABLE = 0.45
+LADDER_MIN_AVG = 0.55
+LADDER_BUCKET_PENALTY = 0.05
+LADDER_MAX_STEPS = 5
+
+_DEPLOY_BIASES = frozenset({"deploy", "nudge_deploy", "watchful_deploy"})
+
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class DebateView:
@@ -59,6 +71,7 @@ class SizingOutcome:
     size_multiplier: float
     reason: str
     convergence: str  # "agreed", "gpt_converged", "disagreed", "n/a"
+    ladder_trace: tuple[str, ...] = ()  # cascade audit trail
 
 
 def classify_sizing(
@@ -166,6 +179,120 @@ def _deployment_override_candidate(
     return buy_side.symbol, size_multiplier, reason
 
 
+@dataclass(frozen=True)
+class CascadeHit:
+    """Result of a successful ladder cascade step."""
+    symbol: str
+    side: str
+    multiplier: float
+    reason_chain: str
+
+
+# Mirrors market_research deployment buckets — kept inline to preserve
+# sizing.py's zero-I/O contract. Update both if bucket taxonomy changes.
+_BUCKET_MAP = {
+    "TLT": "bonds", "IEF": "bonds", "SGOV": "bonds",
+    "GLD": "gold",
+    "USO": "oil", "XLE": "oil", "XOM": "oil", "CVX": "oil",
+    "SPY": "index", "QQQ": "index", "IWM": "index", "DIA": "index", "VTI": "index",
+}
+
+
+def _bucket_for_symbol(symbol: str) -> str:
+    return _BUCKET_MAP.get(symbol.upper(), "blue_chip")
+
+
+def _walk_ladder(
+    *,
+    candidate_ladder: list[dict],
+    capital_deployment: dict[str, Any],
+    primary_bucket: str,
+    reject_reason: str,
+) -> tuple[CascadeHit | None, tuple[str, ...]]:
+    """Walk alternatives until one passes stricter thresholds or ladder exhausted.
+
+    Pure — no I/O, no mutation.
+    """
+    trace: list[str] = [f"primary rejected: {reject_reason}"]
+    size = _deployment_override_size(capital_deployment)
+
+    for i, alt in enumerate(candidate_ladder[:LADDER_MAX_STEPS]):
+        symbol = alt["symbol"]
+        action = alt.get("action", "hold")
+        confidence = alt.get("confidence", 0.0)
+        bucket = alt.get("deployment_bucket", "other")
+
+        if action not in ("buy", "sell"):
+            trace.append(f"  #{i+1} {symbol}: skip (action={action})")
+            continue
+
+        effective = confidence - (LADDER_BUCKET_PENALTY if bucket == primary_bucket else 0.0)
+
+        if effective < LADDER_MIN_AVG:
+            trace.append(f"  #{i+1} {symbol}: reject (eff={effective:.2f} < {LADDER_MIN_AVG})")
+            continue
+
+        trace.append(f"  #{i+1} {symbol}: HIT -> {action} at {size:.2f}x")
+        return CascadeHit(
+            symbol=symbol,
+            side=action,
+            multiplier=size,
+            reason_chain=(
+                f"Cascade: {reject_reason} -> #{i+1} {symbol} "
+                f"(conf={confidence:.2f}, bucket={bucket}, size={size:.2f}x)"
+            ),
+        ), tuple(trace)
+
+    trace.append("  ladder exhausted -> hold")
+    return None, tuple(trace)
+
+
+def _try_cascade(
+    *,
+    candidate_ladder: list[dict] | None,
+    capital_deployment: dict[str, Any] | None,
+    primary_symbol: str,
+    reject_reason: str,
+    convergence: str,
+) -> SizingOutcome | None:
+    """Attempt cascade at a hold-return site. Returns SizingOutcome or None."""
+    mode = os.environ.get("LADDER_CASCADE", "").strip().lower()
+    if mode not in ("1", "shadow"):
+        return None
+    if not candidate_ladder or not isinstance(capital_deployment, dict):
+        return None
+    if capital_deployment.get("bias", "") not in _DEPLOY_BIASES:
+        return None
+
+    hit, trace = _walk_ladder(
+        candidate_ladder=candidate_ladder,
+        capital_deployment=capital_deployment,
+        primary_bucket=_bucket_for_symbol(primary_symbol),
+        reject_reason=reject_reason,
+    )
+
+    if mode == "shadow":
+        logger.info(
+            "[shadow cascade] primary=%s hit=%s trace=%s",
+            primary_symbol,
+            hit.symbol if hit else "none",
+            " | ".join(trace),
+        )
+        return None
+
+    if hit:
+        return SizingOutcome(
+            action="trade",
+            symbol=hit.symbol,
+            side=hit.side,
+            size_multiplier=hit.multiplier,
+            reason=hit.reason_chain,
+            convergence=convergence,
+            ladder_trace=trace,
+        )
+    return None
+
+
 def decide_size(
     *,
     gpt_initial: DebateView,
@@ -174,6 +301,7 @@ def decide_size(
     kill_switch_active: bool = False,
     capital_deployment: dict[str, Any] | None = None,
     deployment_candidates: list[str] | None = None,
+    candidate_ladder: list[dict] | None = None,
 ) -> SizingOutcome:
     """Return the final (action, symbol, side, size_multiplier, reason, convergence)
     for the debate. Pure — no I/O, no mutation of inputs.
@@ -194,6 +322,15 @@ def decide_size(
         gpt_final.confidence < MIN_ACTIONABLE_CONFIDENCE
         or claude.confidence < MIN_ACTIONABLE_CONFIDENCE
     ):
+        cascade = _try_cascade(
+            candidate_ladder=candidate_ladder,
+            capital_deployment=capital_deployment,
+            primary_symbol=gpt_final.symbol,
+            reject_reason=f"Low confidence: GPT={gpt_final.confidence:.2f}, Claude={claude.confidence:.2f}",
+            convergence=convergence,
+        )
+        if cascade:
+            return cascade
         return SizingOutcome(
             action="hold",
             symbol=gpt_final.symbol,
@@ -243,6 +380,15 @@ def decide_size(
                 ),
                 convergence=convergence,
             )
+        cascade = _try_cascade(
+            candidate_ladder=candidate_ladder,
+            capital_deployment=capital_deployment,
+            primary_symbol=gpt_final.symbol,
+            reject_reason=f"Agree on {action} but avg {avg_confidence:.2f} too weak",
+            convergence=convergence,
+        )
+        if cascade:
+            return cascade
         return SizingOutcome(
             action="hold",
             symbol=gpt_final.symbol,
@@ -296,6 +442,15 @@ def decide_size(
             convergence=convergence,
         )
 
+    cascade = _try_cascade(
+        candidate_ladder=candidate_ladder,
+        capital_deployment=capital_deployment,
+        primary_symbol=gpt_final.symbol,
+        reject_reason=f"Disagreed: GPT={gpt_final.action}, Claude={claude.action}",
+        convergence=convergence,
+    )
+    if cascade:
+        return cascade
     return SizingOutcome(
         action="hold",
         symbol=gpt_final.symbol,

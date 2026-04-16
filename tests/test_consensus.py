@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from trading_agent.consensus import (
     _clamp,
+    _merge_alternatives,
     build_consensus,
     build_signal_artifact,
     build_signal_metadata,
@@ -283,3 +284,139 @@ class TestSignalMetadata:
         )
 
         assert artifact["valuation_summary"] == "wFV $780 | IRR 12.0% | tPE 27.0 | view rerating_candidate"
+
+
+class TestRankedAlternatives:
+    """parse_analysis + _merge_alternatives + build_consensus threading.
+
+    Covers the consensus-layer plumbing for ladder cascade: how prompts that
+    emit `ranked_alternatives` flow through parsing, normalization, dedup, and
+    end up on `ConsensusDecision.ranked_alternatives`.
+    """
+
+    def _alt(self, symbol, action="buy", confidence=0.6, deployment_bucket="bonds", reason="fallback"):
+        return {
+            "symbol": symbol,
+            "action": action,
+            "confidence": confidence,
+            "deployment_bucket": deployment_bucket,
+            "reason": reason,
+        }
+
+    def test_parse_analysis_missing_alternatives_key_returns_empty_list(self):
+        """Back-compat: old-format JSON with no `ranked_alternatives` field."""
+        position = parse_analysis(_pos("buy", confidence=0.7), "gpt")
+        assert position.alternatives == []
+
+    def test_parse_analysis_null_alternatives_returns_empty_list(self):
+        """Defensive: explicit null should behave like missing."""
+        raw = _pos("buy", confidence=0.7)
+        raw["ranked_alternatives"] = None
+        position = parse_analysis(raw, "gpt")
+        assert position.alternatives == []
+
+    def test_parse_analysis_dedupes_self_reference_in_alternatives(self):
+        """If the primary symbol appears in its own ranked_alternatives, drop it."""
+        raw = _pos("buy", symbol="SPY", confidence=0.7)
+        raw["ranked_alternatives"] = [
+            self._alt("SPY", deployment_bucket="index"),  # self-reference — dropped
+            self._alt("TLT", deployment_bucket="bonds"),
+        ]
+        position = parse_analysis(raw, "gpt")
+        assert len(position.alternatives) == 1
+        assert position.alternatives[0]["symbol"] == "TLT"
+
+    def test_parse_analysis_uppercases_symbols_and_lowercases_actions(self):
+        """Symbol casing is inconsistent from LLM output — normalize on ingress."""
+        raw = _pos("buy", symbol="SPY", confidence=0.7)
+        raw["ranked_alternatives"] = [self._alt("tlt", action="BUY", confidence=0.6)]
+        position = parse_analysis(raw, "gpt")
+        assert position.alternatives[0]["symbol"] == "TLT"
+        assert position.alternatives[0]["action"] == "buy"
+
+    def test_parse_analysis_clamps_out_of_range_confidence(self):
+        """LLMs sometimes emit confidence values above 1.0 or negative; clamp."""
+        raw = _pos("buy", symbol="SPY", confidence=0.7)
+        raw["ranked_alternatives"] = [
+            self._alt("TLT", confidence=1.5),   # too high → 1.0
+            self._alt("GLD", confidence=-0.2),  # negative → 0.0
+        ]
+        position = parse_analysis(raw, "gpt")
+        assert position.alternatives[0]["confidence"] == 1.0
+        assert position.alternatives[1]["confidence"] == 0.0
+
+    def test_parse_analysis_defaults_missing_fields(self):
+        """Alt entries with missing optional fields get safe defaults."""
+        raw = _pos("buy", symbol="SPY", confidence=0.7)
+        raw["ranked_alternatives"] = [{"symbol": "TLT"}]  # only symbol
+        position = parse_analysis(raw, "gpt")
+        alt = position.alternatives[0]
+        assert alt["symbol"] == "TLT"
+        assert alt["action"] == "hold"
+        assert alt["confidence"] == 0.0
+        assert alt["deployment_bucket"] == "other"
+        assert alt["reason"] == ""
+
+    def test_parse_analysis_skips_empty_symbol_entries(self):
+        """Entries without a symbol are unusable — drop silently."""
+        raw = _pos("buy", symbol="SPY", confidence=0.7)
+        raw["ranked_alternatives"] = [
+            {"symbol": "", "action": "buy", "confidence": 0.6},
+            {"action": "buy", "confidence": 0.6},  # no symbol key at all
+            self._alt("TLT"),
+        ]
+        position = parse_analysis(raw, "gpt")
+        assert len(position.alternatives) == 1
+        assert position.alternatives[0]["symbol"] == "TLT"
+
+    def test_merge_alternatives_sage_first_wins_on_dupes(self):
+        """When Claude and GPT both propose TLT, Claude's entry wins (sage-first)."""
+        sage_alts = [self._alt("TLT", confidence=0.65, reason="sage")]
+        gpt_alts = [self._alt("TLT", confidence=0.55, reason="gpt")]
+        merged = _merge_alternatives(primary_symbol="SPY", sources=[sage_alts, gpt_alts])
+        assert len(merged) == 1
+        assert merged[0]["reason"] == "sage"
+        assert merged[0]["confidence"] == 0.65
+
+    def test_merge_alternatives_excludes_primary_symbol(self):
+        """Even if an alt list references the primary, merge drops it."""
+        alts = [self._alt("SPY"), self._alt("TLT")]
+        merged = _merge_alternatives(primary_symbol="SPY", sources=[alts])
+        assert len(merged) == 1
+        assert merged[0]["symbol"] == "TLT"
+
+    def test_merge_alternatives_preserves_order_across_sources(self):
+        """Order: sage entries (in order), then rebuttal entries, then initial."""
+        sage_alts = [self._alt("TLT")]
+        rebuttal_alts = [self._alt("GLD")]
+        initial_alts = [self._alt("QQQ")]
+        merged = _merge_alternatives(
+            primary_symbol="SPY",
+            sources=[sage_alts, rebuttal_alts, initial_alts],
+        )
+        assert [a["symbol"] for a in merged] == ["TLT", "GLD", "QQQ"]
+
+    def test_build_consensus_threads_alternatives_onto_decision(self):
+        """End-to-end: raw JSONs with ranked_alternatives surface on ConsensusDecision."""
+        gpt_initial = _pos("buy", symbol="SPY", confidence=0.7)
+        gpt_initial["ranked_alternatives"] = [self._alt("QQQ", deployment_bucket="index")]
+        claude = _pos("buy", symbol="SPY", confidence=0.7)
+        claude["ranked_alternatives"] = [self._alt("TLT", deployment_bucket="bonds")]
+        gpt_rebuttal = _pos("buy", symbol="SPY", confidence=0.7)
+        gpt_rebuttal["ranked_alternatives"] = [self._alt("GLD", deployment_bucket="gold")]
+
+        d = build_consensus(gpt_initial, claude, gpt_rebuttal)
+
+        # Sage-first ordering: claude's TLT first, then gpt_rebuttal's GLD, then gpt_initial's QQQ.
+        symbols = [alt["symbol"] for alt in d.ranked_alternatives]
+        assert symbols == ["TLT", "GLD", "QQQ"]
+
+    def test_build_consensus_with_no_alternatives_has_empty_ladder(self):
+        """Back-compat: old-format debate JSONs still produce a valid ConsensusDecision."""
+        d = build_consensus(
+            _pos("buy", confidence=0.7),
+            _pos("buy", confidence=0.7),
+            _pos("buy", confidence=0.7),
+        )
+        assert d.ranked_alternatives == []
+        assert d.ladder_trace == []

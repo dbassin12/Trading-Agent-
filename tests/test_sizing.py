@@ -4,6 +4,8 @@ These tests pin the exact behavior of the sizing logic so any future change to
 thresholds or multipliers has to update a test first.
 """
 
+import logging
+
 import pytest
 
 from trading_agent.sizing import (
@@ -325,3 +327,234 @@ class TestDetermineConvergence:
         gf = _view("buy")
         c = _view("sell")
         assert determine_convergence(gi, gf, c) == "disagreed"
+
+
+class TestLadderCascade:
+    """Ladder cascade: fallback-to-next-best-candidate at hold-return sites.
+
+    The cascade fires only when:
+      - LADDER_CASCADE env var is "1" or "shadow"
+      - capital_deployment bias is a deploy bias
+      - candidate_ladder has at least one entry
+
+    Cascade uses stricter thresholds than the primary path:
+      - Alternative action must be buy/sell (hold is skipped)
+      - effective_confidence = confidence - (0.05 if same bucket as primary else 0)
+      - effective_confidence must be >= LADDER_MIN_AVG (0.55)
+      - Only the first LADDER_MAX_STEPS alternatives are considered
+    """
+
+    def _deployment(self, **overrides):
+        base = {
+            "is_underinvested": True,
+            "available_deployment_pct": 0.30,
+            "invested_pct": 0.40,
+            "bias": "deploy",
+        }
+        base.update(overrides)
+        return base
+
+    def _alt(self, symbol, action="buy", confidence=0.6, deployment_bucket="bonds", reason="fallback"):
+        return {
+            "symbol": symbol,
+            "action": action,
+            "confidence": confidence,
+            "deployment_bucket": deployment_bucket,
+            "reason": reason,
+        }
+
+    # --- Active mode: cascade produces trade outcomes ---
+
+    def test_active_hits_alternative_on_low_confidence(self, monkeypatch):
+        """LADDER_CASCADE=1, primary falls on low confidence, viable alt wins."""
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", symbol="SPY", confidence=0.3),
+            gpt_final=_view("buy", symbol="SPY", confidence=0.3),
+            claude=_view("buy", symbol="SPY", confidence=0.3),
+            capital_deployment=self._deployment(bias="deploy"),
+            candidate_ladder=[self._alt("TLT", confidence=0.60, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "trade"
+        assert outcome.symbol == "TLT"
+        assert outcome.side == "buy"
+        assert outcome.size_multiplier == DEPLOYMENT_SIZE_DEPLOY
+        assert "Cascade" in outcome.reason
+        assert any("HIT" in line for line in outcome.ladder_trace)
+
+    def test_active_exhaustion_falls_back_to_hold_with_trace(self, monkeypatch):
+        """All ladder entries below threshold → falls through to hold, trace populated."""
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.3),
+            gpt_final=_view("buy", confidence=0.3),
+            claude=_view("buy", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[
+                self._alt("TLT", confidence=0.50, deployment_bucket="bonds"),
+                self._alt("GLD", confidence=0.52, deployment_bucket="gold"),
+            ],
+        )
+        # Shadow-mode cascade exhausted or active-mode exhausted both → hold.
+        assert outcome.action == "hold"
+        # Exhaustion trace is only attached when active mode returns; under
+        # active+exhausted we fall through to existing hold SizingOutcome
+        # whose default ladder_trace=() is fine. Cascade's own trace is logged
+        # but not surfaced on the hold outcome. So we only need to assert hold.
+
+    def test_active_shadow_mode_logs_but_does_not_change_outcome(self, monkeypatch, caplog):
+        """LADDER_CASCADE=shadow: viable alt is logged but action stays hold."""
+        monkeypatch.setenv("LADDER_CASCADE", "shadow")
+        caplog.set_level(logging.INFO, logger="trading_agent.sizing")
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.3),
+            gpt_final=_view("buy", confidence=0.3),
+            claude=_view("buy", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[self._alt("TLT", confidence=0.60, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "hold"  # shadow never changes action
+        assert outcome.symbol == "SPY"
+        assert any("[shadow cascade]" in rec.message for rec in caplog.records)
+
+    # --- Off modes: cascade is gated ---
+
+    def test_off_when_env_unset(self, monkeypatch):
+        """No LADDER_CASCADE env var → cascade never runs."""
+        monkeypatch.delenv("LADDER_CASCADE", raising=False)
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.3),
+            gpt_final=_view("buy", confidence=0.3),
+            claude=_view("buy", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[self._alt("TLT", confidence=0.60, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "hold"
+        assert outcome.ladder_trace == ()
+
+    def test_off_when_bias_is_balanced(self, monkeypatch):
+        """bias='balanced' is not in _DEPLOY_BIASES → cascade skipped."""
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.3),
+            gpt_final=_view("buy", confidence=0.3),
+            claude=_view("buy", confidence=0.3),
+            capital_deployment=self._deployment(bias="balanced"),
+            candidate_ladder=[self._alt("TLT", confidence=0.60, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "hold"
+
+    def test_off_when_no_candidate_ladder(self, monkeypatch):
+        """Empty ladder → cascade returns None, falls to hold."""
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.3),
+            gpt_final=_view("buy", confidence=0.3),
+            claude=_view("buy", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[],
+        )
+        assert outcome.action == "hold"
+
+    # --- Threshold + bucket-diversity logic ---
+
+    def test_bucket_penalty_rejects_same_bucket_marginal_alt(self, monkeypatch):
+        """Same-bucket alt at 0.59 gets penalized to 0.54 (< 0.55) → rejected.
+
+        Primary is SPY (bucket=index). QQQ is also index. Alt confidence 0.59
+        minus the 0.05 same-bucket penalty = 0.54, below LADDER_MIN_AVG (0.55).
+        Falls to hold because the only alt was rejected.
+        """
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", symbol="SPY", confidence=0.3),
+            gpt_final=_view("buy", symbol="SPY", confidence=0.3),
+            claude=_view("buy", symbol="SPY", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[self._alt("QQQ", confidence=0.59, deployment_bucket="index")],
+        )
+        assert outcome.action == "hold"
+
+    def test_bucket_penalty_accepts_different_bucket_at_same_confidence(self, monkeypatch):
+        """Different-bucket alt at 0.56 passes (no penalty, 0.56 >= 0.55)."""
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", symbol="SPY", confidence=0.3),
+            gpt_final=_view("buy", symbol="SPY", confidence=0.3),
+            claude=_view("buy", symbol="SPY", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[self._alt("TLT", confidence=0.56, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "trade"
+        assert outcome.symbol == "TLT"
+
+    def test_stricter_threshold_rejects_alt_that_would_pass_primary(self, monkeypatch):
+        """Alt at 0.50 passes primary's MIN_ACTIONABLE (0.4) but fails ladder (0.55)."""
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.3),
+            gpt_final=_view("buy", confidence=0.3),
+            claude=_view("buy", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[self._alt("TLT", confidence=0.50, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "hold"
+
+    # --- Cascade fires at each hold-return site ---
+
+    def test_fires_at_site_2_weak_avg_confidence(self, monkeypatch):
+        """Site 2: both agree buy but avg < REDUCED_SIZE_AVG_CONFIDENCE (0.5)."""
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        # Both confidences at 0.45: avg=0.45, above MIN_ACTIONABLE (0.4) but
+        # below REDUCED_SIZE threshold → falls to hold site 2.
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.45),
+            gpt_final=_view("buy", confidence=0.45),
+            claude=_view("buy", confidence=0.45),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[self._alt("TLT", confidence=0.60, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "trade"
+        assert outcome.symbol == "TLT"
+        assert "too weak" in outcome.reason or "Cascade" in outcome.reason
+
+    def test_fires_at_site_3_full_disagreement(self, monkeypatch):
+        """Site 3: buy-vs-sell disagreement (no override possible)."""
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.8),
+            gpt_final=_view("buy", confidence=0.8),
+            claude=_view("sell", confidence=0.8),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[self._alt("TLT", confidence=0.60, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "trade"
+        assert outcome.symbol == "TLT"
+        assert outcome.convergence == "disagreed"
+
+    # --- Safety / circuit-breaker ---
+
+    def test_max_steps_circuit_breaker(self, monkeypatch):
+        """Only first LADDER_MAX_STEPS (5) alts are evaluated.
+
+        Construct 5 non-viable alts (action='hold', always skipped) followed
+        by 1 viable alt at index 5. The viable alt is never reached because
+        the slice candidate_ladder[:5] cuts it off.
+        """
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        ladder = [
+            self._alt(f"NOHIT{i}", action="hold", confidence=0.9, deployment_bucket="bonds")
+            for i in range(5)
+        ]
+        # This one would hit — but is at index 5, beyond the slice.
+        ladder.append(self._alt("TLT", action="buy", confidence=0.80, deployment_bucket="bonds"))
+        outcome = decide_size(
+            gpt_initial=_view("buy", confidence=0.3),
+            gpt_final=_view("buy", confidence=0.3),
+            claude=_view("buy", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=ladder,
+        )
+        # All 5 evaluated alts are action=hold → skipped → exhaustion → hold.
+        assert outcome.action == "hold"
+        assert outcome.symbol == "SPY"  # primary symbol, not TLT

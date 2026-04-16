@@ -443,13 +443,16 @@ Policy constraints you must obey:
 $POLICY_CONTEXT
 ${ATLAS_SYSTEM}
 
-After your analysis, output your FINAL conclusion as a JSON block:
+After your analysis, output your FINAL conclusion as a JSON block. In addition to your primary pick, include ranked_alternatives: 2–3 next-best deployment candidates, preferring alternatives from a DIFFERENT deployment_bucket than the primary when possible:
 \`\`\`json
 {
   \"action\": \"buy\" or \"sell\" or \"hold\",
   \"symbol\": \"TICKER\",
   \"confidence\": 0.0 to 1.0,
-  \"reasoning\": \"your full reasoning — be detailed, Sage will read this\"
+  \"reasoning\": \"your full reasoning — be detailed, Sage will read this\",
+  \"ranked_alternatives\": [
+    {\"symbol\": \"TICKER\", \"action\": \"buy\", \"confidence\": 0.0, \"deployment_bucket\": \"bonds|gold|index|blue_chip|other\", \"reason\": \"why this is next-best\"}
+  ]
 }
 \`\`\`"
 
@@ -525,13 +528,16 @@ Policy constraints you must obey:
 $POLICY_CONTEXT
 ${SAGE_SYSTEM}
 
-After your critique, output your FINAL conclusion as a JSON block:
+After your critique, output your FINAL conclusion as a JSON block. In addition to your primary pick, include ranked_alternatives: 2–3 next-best deployment candidates, preferring alternatives from a DIFFERENT deployment_bucket than the primary when possible:
 \`\`\`json
 {
   \"action\": \"buy\" or \"sell\" or \"hold\",
   \"symbol\": \"TICKER\",
   \"confidence\": 0.0 to 1.0,
-  \"reasoning\": \"your full reasoning — include specific critique of Scout's position\"
+  \"reasoning\": \"your full reasoning — include specific critique of Scout's position\",
+  \"ranked_alternatives\": [
+    {\"symbol\": \"TICKER\", \"action\": \"buy\", \"confidence\": 0.0, \"deployment_bucket\": \"bonds|gold|index|blue_chip|other\", \"reason\": \"why this is next-best\"}
+  ]
 }
 \`\`\`"
 
@@ -613,13 +619,16 @@ $MARKET_REGIME
 Policy constraints you must obey:
 $POLICY_CONTEXT
 
-Output your FINAL position as a JSON block:
+Output your FINAL position as a JSON block. In addition to your primary pick, include ranked_alternatives: 2–3 next-best deployment candidates, preferring alternatives from a DIFFERENT deployment_bucket than the primary when possible:
 \`\`\`json
 {
   \"action\": \"buy\" or \"sell\" or \"hold\",
   \"symbol\": \"TICKER\",
   \"confidence\": 0.0 to 1.0,
-  \"reasoning\": \"final position after considering Sage's critique\"
+  \"reasoning\": \"final position after considering Sage's critique\",
+  \"ranked_alternatives\": [
+    {\"symbol\": \"TICKER\", \"action\": \"buy\", \"confidence\": 0.0, \"deployment_bucket\": \"bonds|gold|index|blue_chip|other\", \"reason\": \"why this is next-best\"}
+  ]
 }
 \`\`\`"
 
