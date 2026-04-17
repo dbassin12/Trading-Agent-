@@ -125,3 +125,9 @@ def test_run_debate_invokes_portfolio_sync_module():
     script = Path("/Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh").read_text()
 
     assert "python -m trading_agent.sync_portfolio" in script
+
+
+def test_run_execute_latest_invokes_portfolio_sync_module():
+    script = Path("/Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_execute_latest.sh").read_text()
+
+    assert "python -m trading_agent.sync_portfolio" in script

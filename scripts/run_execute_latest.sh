@@ -30,6 +30,14 @@ if [ $EXIT_CODE -ne 0 ]; then
     if [ -f "$HOME/.openclaw/workspace/scripts/notify.sh" ]; then
         bash "$HOME/.openclaw/workspace/scripts/notify.sh" "🚨 Trading execute-only window failed for $EXECUTION_MODE (exit $EXIT_CODE)" 2>/dev/null || true
     fi
+else
+    # Mission Control was only being refreshed during debate-time syncs, which can
+    # leave the dashboard stale after the execute-only cron fills orders at 09:35,
+    # 12:35, 15:35, or 15:58. Re-sync immediately after execution so filled/live
+    # positions show up without waiting for the next debate cycle.
+    sleep 5
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Syncing Mission Control portfolio snapshot after execute-only window" | tee -a "$LOG_FILE"
+    python -m trading_agent.sync_portfolio 2>&1 | tee -a "$LOG_FILE" || true
 fi
 
 exit $EXIT_CODE
