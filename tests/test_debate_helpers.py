@@ -1,7 +1,15 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from trading_agent import debate_helpers as module
+
+
+@pytest.fixture(autouse=True)
+def _legacy_default_experiment_mode(monkeypatch):
+    monkeypatch.setenv("EXPERIMENT_MODE", "off")
+    monkeypatch.delenv("TRADING_EXPERIMENT_MODE", raising=False)
 
 
 def test_build_policy_prompt_context_summarizes_dynamic_policy_constraints(tmp_path: Path):
@@ -26,14 +34,14 @@ def test_build_policy_prompt_context_summarizes_dynamic_policy_constraints(tmp_p
     assert "## Strategy Policy Context" in context
     assert "Cash: $780.00 (78.0%)" in context
     assert "Invested: $220.00 (22.0%)" in context
-    assert "Minimum cash reserve: 30.0%" in context
-    assert "Target invested floor: 70.0%" in context
-    assert "Target cash ceiling before redeployment: 30.0%" in context
+    assert "Minimum cash reserve: 20.0%" in context
+    assert "Target invested floor: 75.0%" in context
+    assert "Target cash ceiling before redeployment: 25.0%" in context
     assert "Deployment posture: UNDERINVESTED" in context
-    assert "roughly a 30% cash reserve" in context
+    assert "roughly a 20-25% cash reserve" in context
     assert "bonds or gold when equities are weak" in context
     assert "- SPY: 2.0 shares long" in context
-    assert "- Stock buys: ALLOWED" in context
+    assert "- Stock buys: BLOCKED" in context
     assert "- Naked short stock: BLOCKED" in context
     assert "- Uncovered options: BLOCKED" in context
     assert "- SPY: stock sell ALLOWED" in context
@@ -146,6 +154,99 @@ def test_build_market_research_prompt_context_pushes_deployment_fallback_when_un
     assert "deploy_fallback" in context
     assert "bonds and gold are acceptable deployment vehicles" in context
     assert "sale / mispricing thesis" in context
+
+
+def test_build_market_research_prompt_context_surfaces_defined_risk_options_in_swing_mode(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("EXPERIMENT_MODE", "swing")
+    market_dir = tmp_path / "data" / "market"
+    market_dir.mkdir(parents=True)
+    (market_dir / "2026-04-13.json").write_text(
+        json.dumps(
+            {
+                "market_regime": {"label": "risk_on", "status": "ok", "summary": "Breadth expanding."},
+                "market_research": {
+                    "status": "ok",
+                    "long_entry_strategy": {"status": "ready", "top_symbol": "NVDA", "ready_count": 1},
+                    "candidates": [
+                        {
+                            "symbol": "NVDA",
+                            "tier": "tier_1",
+                            "setup_type": "breakout",
+                            "setup_ready": True,
+                            "deployment_bucket": "blue_chip",
+                            "long_score": 9.1,
+                            "entry_trigger": "Breakout continuation with volume confirmation.",
+                            "summary": "20d return 18%, trading above SMA20/SMA50",
+                            "signals": {"return_20d": 0.18, "volume_ratio": 1.8, "distance_from_high_20d": 0.01},
+                            "trade_expression": {
+                                "asset_class": "option",
+                                "structure": "call_debit_spread",
+                                "defined_risk": True,
+                                "summary": "Defined-risk options allowed: prefer a bull call spread on NVDA instead of stock when the swing thesis is asymmetric.",
+                                "execution_blocker": "options trade execution is not wired end-to-end in this pipeline yet",
+                            },
+                        }
+                    ],
+                },
+            }
+        )
+    )
+
+    context = module.build_market_research_prompt_context(project_root=tmp_path)
+
+    assert "Defined-risk options are allowed in this experiment" in context
+    assert "preferred expression:" in context
+    assert "bull call spread" in context
+    assert "execution note: options trade execution is not wired end-to-end in this pipeline yet" in context
+
+
+def test_build_market_research_prompt_context_reframes_cash_as_tactical_dry_powder_in_slow_swing(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("EXPERIMENT_MODE", "slow_swing")
+    market_dir = tmp_path / "data" / "market"
+    market_dir.mkdir(parents=True)
+    (market_dir / "2026-04-13.json").write_text(
+        json.dumps(
+            {
+                "market_regime": {"label": "risk_on", "status": "ok", "summary": "Breadth expanding."},
+                "market_research": {
+                    "status": "ok",
+                    "capital_deployment": {"is_underinvested": True},
+                    "long_entry_strategy": {"status": "watch", "summary": "Slow swing mode allows strong multi-day deployment ideas before they become perfect breakouts."},
+                    "candidates": [
+                        {
+                            "symbol": "JPM",
+                            "tier": "tier_2",
+                            "setup_type": "pullback",
+                            "setup_ready": False,
+                            "deployment_bucket": "blue_chip",
+                            "long_score": 6.0,
+                            "entry_trigger": "Buyable pullback holding trend support.",
+                            "summary": "20d return 7%, above trend support, valuation rerating setup",
+                            "fundamentals": {"valuation_signal": "rerating_candidate", "summary": "tPE 11.0 | view rerating_candidate"},
+                            "signals": {"return_20d": 0.07, "volume_ratio": 1.0, "distance_from_high_20d": 0.03},
+                            "trade_expression": {
+                                "asset_class": "option",
+                                "structure": "long_call",
+                                "defined_risk": True,
+                                "time_horizon": "multi_day_swing",
+                                "same_day_timing": False,
+                                "summary": "Defined-risk options allowed only for the multi-day thesis.",
+                            },
+                        }
+                    ],
+                },
+            }
+        )
+    )
+
+    context = module.build_market_research_prompt_context(project_root=tmp_path)
+
+    assert "Experiment mode: slow_swing" in context
+    assert "tactical dry powder" in context
+    assert "not as a permanent target" in context
+    assert "rerating candidates, pullback leaders, catalysts, relative strength" in context
+    assert "never for same-day timing or intraday chasing" in context
+    assert "do not anchor every cycle to an exact 30% cash target" in context
 
 
 def test_build_portfolio_review_prompt_context_surfaces_hold_trim_exit_add_recommendations(tmp_path: Path):
@@ -269,6 +370,13 @@ def test_run_debate_defines_data_dir_for_summary_and_explanation_lookup():
     assert 'explanation_path = Path("$DATA_DIR/explanations/latest_explanation.json")' in script
 
 
+def test_run_debate_enables_ladder_cascade_by_default_but_preserves_override():
+    script = Path("/Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh").read_text()
+
+    assert 'export LADDER_CASCADE="${LADDER_CASCADE:-1}"' in script
+    assert 'LADDER_CASCADE=shadow or LADDER_CASCADE=0 ./run_debate.sh' in script
+
+
 def test_run_debate_sage_unavailable_path_stays_observable_and_non_executing():
     script = Path("/Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh").read_text()
 
@@ -278,3 +386,97 @@ def test_run_debate_sage_unavailable_path_stays_observable_and_non_executing():
     assert 'Skipping Scout rebuttal because Sage was unavailable — synthesizing hold rebuttal' in script
     assert '"action": "hold"' in script
     assert 'log "No trade handoff required: $ACTION"' in script
+
+
+def test_build_guardrails_prompt_context_reads_repo_guardrails_file(tmp_path: Path):
+    (tmp_path / "GUARDRAILS.md").write_text(
+        "# Test Guardrails\n\n- Never buy passive beta.\n- Max 5% per position.\n"
+    )
+
+    context = module.build_guardrails_prompt_context(project_root=tmp_path)
+
+    assert "## Constitutional Guardrails" in context
+    assert "override any coaching brief" in context
+    assert "Never buy passive beta" in context
+    assert "Max 5% per position" in context
+
+
+def test_build_guardrails_prompt_context_returns_empty_when_file_missing(tmp_path: Path):
+    assert module.build_guardrails_prompt_context(project_root=tmp_path) == ""
+
+
+def test_repo_guardrails_file_encodes_key_operator_rules():
+    content = Path("/Users/davidsopenclaw/projects/Trading-Agent-/GUARDRAILS.md").read_text()
+    # Operator rules that must not drift silently — these are the things
+    # we've already burned hours rediscovering in handoffs.
+    assert "Never buy passive beta (SPY, QQQ, VTI, IWM, DIA)" in content
+    assert "30% cash reserve is tactical dry powder" in content
+    assert "70% invested floor" in content
+    assert "No intraday / same-day options" in content
+    assert "invalidation trigger" in content
+
+
+def test_run_debate_injects_guardrails_context_before_policy_context():
+    script = Path("/Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh").read_text()
+
+    assert 'GUARDRAILS_CONTEXT=$(python -m trading_agent.debate_helpers guardrails_context' in script
+    # Guardrails must appear in all three prompts (Scout, Sage, rebuttal) and
+    # must come BEFORE the softer "Policy constraints" block so the absolute
+    # rules are anchored first.
+    assert script.count('$GUARDRAILS_CONTEXT') == 3  # Scout + Sage + rebuttal prompts
+    # Structural check: immediately followed by the Policy header in each prompt
+    assert '$GUARDRAILS_CONTEXT\n\nPolicy constraints you must obey:\n$POLICY_CONTEXT' in script
+
+
+def test_run_debate_parses_harness_status_and_degrades_gracefully():
+    """Phase 3: run_debate.sh must parse the `harness` field from hermes_guard
+    and honor openclaw_degraded / hermes_degraded flags. Shell-structural test:
+    we assert the key tokens are present rather than executing the script.
+    """
+    script = Path("/Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh").read_text()
+
+    # Harness flags get parsed from the guard JSON
+    assert "OPENCLAW_DEGRADED=" in script
+    assert "HERMES_DEGRADED=" in script
+    assert "harness" in script and "openclaw_degraded" in script
+
+    # When OpenClaw is degraded, operator is notified + env var is exported so
+    # downstream Scout invocations can see it.
+    assert 'export OPENCLAW_DEGRADED=1' in script
+    assert "multi-provider compromised" in script
+    assert "OpenClaw harness degraded" in script
+
+    # When Hermes is degraded, brief injection is skipped — mirror the
+    # existing hermes_kill_switch path.
+    assert 'if [ "$HERMES_DEGRADED" = "1" ]; then' in script
+    assert "hermes harness degraded" in script
+
+    # The default-branch fallback JSON must include the harness keys so even
+    # when hermes_guard itself crashes, the shell still gets a well-shaped
+    # payload and degrades open (both flags → true).
+    assert '"harness"' in script
+    assert '"openclaw_degraded":true' in script
+    assert '"hermes_degraded":true' in script
+
+
+def test_models_json_scout_is_openclaw_only_never_anthropic():
+    """Operator decision (2026-04-17): Scout must NEVER be routed to any
+    Anthropic-backed provider. Anthropic blocks the OpenClaw → claude-cli
+    pattern anyway, and routing Scout to claude-cli would also break the
+    Scout=non-Claude / Sage=Claude provider-diversity invariant.
+
+    Current invariant: Scout has exactly one entry (`openclaw`). If OpenClaw
+    is down, the debate skips this cycle — fail fast beats fail dirty.
+    """
+    import json as _json
+    chain = _json.loads(
+        Path("/Users/davidsopenclaw/projects/Trading-Agent-/models.json").read_text()
+    )
+    scout = chain["scout"]
+    assert len(scout) == 1, "scout chain must be a single entry (openclaw); no fallbacks"
+    assert scout[0]["via"] == "openclaw", "scout primary must be openclaw"
+    # Negative assertions — guard against silent regressions:
+    all_vias = [entry["via"] for entry in scout]
+    assert "claude-cli" not in all_vias, "Scout must NEVER be routed via claude-cli (Anthropic blocks it)"
+    assert not any("gemini" in entry.get("via", "").lower() for entry in scout), \
+        "Scout must NEVER be routed via gemini (operator preference)"

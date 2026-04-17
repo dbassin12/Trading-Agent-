@@ -7,6 +7,18 @@ from datetime import date, datetime, timezone
 from statistics import mean
 from typing import Any
 
+from trading_agent.experiment import (
+    allow_swing_defined_risk_options,
+    is_single_name_swing_symbol,
+    is_slow_swing_mode,
+    is_swing_experiment_mode,
+)
+from trading_agent.deployment_buckets import (
+    THEME_CONCENTRATION_LIMIT_PCT,
+    deployment_bucket_for_symbol,
+    long_position_theme_exposure,
+    theme_bucket_for_symbol,
+)
 from trading_agent.policy import CapitalDeploymentAssessment, CapitalDeploymentPolicy
 from trading_agent.strategy import WATCHLIST
 from trading_agent.technical import compute_indicators
@@ -60,32 +72,6 @@ DEPLOYMENT_FALLBACK_SYMBOLS = [
     "XOM",
     "JNJ",
 ]
-
-_DEPLOYMENT_BUCKETS = {
-    "TLT": "bonds",
-    "IEF": "bonds",
-    "SGOV": "bonds",
-    "GLD": "gold",
-    "USO": "oil",
-    "XLE": "oil",
-    "XOM": "oil",
-    "CVX": "oil",
-    "SPY": "index",
-    "QQQ": "index",
-    "IWM": "index",
-    "DIA": "index",
-    "VTI": "index",
-    "AAPL": "blue_chip",
-    "MSFT": "blue_chip",
-    "AMZN": "blue_chip",
-    "GOOGL": "blue_chip",
-    "META": "blue_chip",
-    "JPM": "blue_chip",
-    "JNJ": "blue_chip",
-    "PG": "blue_chip",
-    "COST": "blue_chip",
-    "UNH": "blue_chip",
-}
 
 _INDEX_SYMBOLS = ("SPY", "QQQ", "IWM")
 _SECTOR_SYMBOLS = ("SMH", "XLF", "XLE", "XLV")
@@ -365,7 +351,16 @@ def _selection_threshold(regime_label: str) -> float:
 
 
 def _deployment_bucket(symbol: str) -> str:
-    return _DEPLOYMENT_BUCKETS.get(symbol, "other")
+    return deployment_bucket_for_symbol(symbol)
+
+
+def _is_theme_concentration_available(symbol: str, positions: list[dict[str, Any]]) -> bool:
+    exposures = long_position_theme_exposure(positions)
+    invested_value = sum(exposures.values())
+    if invested_value <= 0:
+        return True
+    bucket = theme_bucket_for_symbol(symbol)
+    return (exposures.get(bucket, 0.0) / invested_value) < THEME_CONCENTRATION_LIMIT_PCT
 
 
 def _deployment_priority(bucket: str, regime_label: str) -> float:
@@ -418,6 +413,151 @@ def _describe_entry_setup(
     if above_sma_20 and above_sma_50 and volume_ratio >= 1.0:
         return "trend", "Trend continuation while price stays above moving averages."
     return "watch", "Not yet clean enough for an immediate long entry."
+
+
+def _parse_iso_date(value: Any) -> date | None:
+    if value in (None, "", "None"):
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def _has_near_term_catalyst(fundamentals: dict[str, Any] | None, *, as_of: date | None = None) -> bool:
+    next_earnings = _parse_iso_date((fundamentals or {}).get("next_earnings_date"))
+    if next_earnings is None:
+        return False
+    today = as_of or datetime.now(timezone.utc).date()
+    days_until = (next_earnings - today).days
+    return 0 <= days_until <= 45
+
+
+def _slow_swing_preference_score(candidate: dict[str, Any]) -> float:
+    fundamentals = candidate.get("fundamentals") or {}
+    signals = candidate.get("signals") or {}
+    setup_type = str(candidate.get("setup_type") or "")
+    tier = str(candidate.get("tier") or "")
+    valuation_signal = str(fundamentals.get("valuation_signal") or "").lower()
+    return_20d = float(signals.get("return_20d") or 0.0)
+    distance_from_high_raw = signals.get("distance_from_high_20d")
+    distance_from_high_20d = float(1.0 if distance_from_high_raw is None else distance_from_high_raw)
+
+    boost = 0.0
+    boost += {"pullback": 1.0, "breakout": 0.85, "trend": 0.45}.get(setup_type, 0.0)
+    boost += {"tier_1": 0.8, "tier_2": 0.4}.get(tier, 0.0)
+    if return_20d >= 0.12:
+        boost += 0.8
+    elif return_20d >= 0.06:
+        boost += 0.45
+    if distance_from_high_20d <= 0.03:
+        boost += 0.35
+    if valuation_signal in {"rerating_candidate", "growth_premium", "compounder"}:
+        boost += 0.65
+    if _has_near_term_catalyst(fundamentals):
+        boost += 0.4
+    return round(float(candidate.get("score", 0.0)) + boost, 2)
+
+
+def _is_slow_swing_deployable_candidate(
+    candidate: dict[str, Any],
+    *,
+    deployment: CapitalDeploymentAssessment | None,
+    regime_label: str,
+    index_trend: str,
+    selection_threshold: float,
+) -> bool:
+    if candidate.get("setup_ready"):
+        return True
+    if deployment is None or not deployment.is_underinvested or deployment.available_deployment_pct <= 0:
+        return False
+    if candidate.get("tier") not in {"tier_1", "tier_2"}:
+        return False
+    if candidate.get("setup_type") not in {"breakout", "pullback", "trend"}:
+        return False
+
+    signals = candidate.get("signals") or {}
+    if not bool(signals.get("above_sma_20")) or not bool(signals.get("above_sma_50")):
+        return False
+    if float(signals.get("return_20d") or 0.0) < 0.06:
+        return False
+    distance_from_high_raw = signals.get("distance_from_high_20d")
+    distance_from_high_20d = float(1.0 if distance_from_high_raw is None else distance_from_high_raw)
+    if distance_from_high_20d > 0.08:
+        return False
+    if int(candidate.get("long_score") or 0) < max(_regime_long_threshold(regime_label, index_trend) - 1, 6):
+        return False
+    return _slow_swing_preference_score(candidate) >= max(selection_threshold + 0.5, 6.5)
+
+
+def _build_swing_trade_expression(
+    *,
+    symbol: str,
+    latest_close: float,
+    setup_ready: bool,
+    setup_type: str,
+    long_score: int,
+    fundamentals: dict[str, Any] | None,
+    signals: dict[str, Any],
+) -> dict[str, Any] | None:
+    if not allow_swing_defined_risk_options() or not setup_ready or not is_single_name_swing_symbol(symbol):
+        return None
+
+    valuation_signal = str((fundamentals or {}).get("valuation_signal") or "").lower()
+    prefer_call_spread = (
+        valuation_signal == "growth_premium"
+        or float(signals.get("rsi_14") or 0.0) >= 67.0
+        or latest_close >= 180.0
+    )
+    strategy = "call_debit_spread" if prefer_call_spread else "long_call"
+    target_dte_days = [21, 45] if prefer_call_spread else [14, 35]
+    target_delta = [0.35, 0.55] if prefer_call_spread else [0.45, 0.65]
+    summary = (
+        f"Defined-risk options allowed: prefer a {'bull call spread' if prefer_call_spread else 'long call'} on {symbol} "
+        f"instead of stock when the swing thesis is asymmetric. Target roughly {target_dte_days[0]}-{target_dte_days[1]} DTE "
+        f"and {target_delta[0]:.2f}-{target_delta[1]:.2f} delta exposure."
+    )
+    legs = (
+        [
+            f"Buy 1 near-the-money/first OTM call on {symbol}",
+            "Sell 1 further OTM call in the same expiration to cap debit and max loss",
+        ]
+        if prefer_call_spread
+        else [f"Buy 1 near-the-money/first OTM call on {symbol}"]
+    )
+    execution_supported = strategy == "long_call"
+    execution_blocker = None
+    if not execution_supported:
+        execution_blocker = (
+            "paper options execution currently supports only single-leg long calls; "
+            "multi-leg call debit spreads remain blocked"
+        )
+
+    return {
+        "asset_class": "option",
+        "structure": strategy,
+        "direction": "bullish",
+        "defined_risk": True,
+        "preferred": True,
+        "rationale": "options_asymmetric_upside_vs_stock",
+        "summary": summary,
+        "target_dte_days": target_dte_days,
+        "target_delta_range": target_delta,
+        "time_horizon": "multi_day_swing",
+        "same_day_timing": False,
+        "min_holding_period_days": 2,
+        "underlying_reference_price": round(latest_close, 2),
+        "swing_holding_period_days": [5, 20],
+        "entry_legs": legs,
+        "research_supported": True,
+        "execution_supported": execution_supported,
+        "execution_blocker": execution_blocker,
+        "selection_basis": {
+            "setup_type": setup_type,
+            "long_score": long_score,
+            "valuation_signal": valuation_signal or None,
+        },
+    }
 
 
 def _summarize_candidate(
@@ -523,6 +663,30 @@ def _summarize_candidate(
     if fundamentals and fundamentals.get("summary"):
         summary_parts.append(f"valuation {fundamentals['summary']}")
 
+    signals = {
+        "return_5d": round(return_5d, 4),
+        "return_10d": round(return_10d, 4),
+        "return_20d": round(return_20d, 4),
+        "volume_ratio": round(volume_ratio, 2),
+        "rsi_14": round(rsi_14, 2),
+        "macd_histogram": round(macd_histogram, 4),
+        "above_sma_20": above_sma_20,
+        "above_sma_50": above_sma_50,
+        "avg_dollar_volume_20": round(avg_dollar_volume_20, 2),
+        "distance_from_high_20d": round(distance_from_high_20d, 4),
+    }
+    trade_expression = _build_swing_trade_expression(
+        symbol=symbol,
+        latest_close=latest_close,
+        setup_ready=setup_ready,
+        setup_type=setup_type,
+        long_score=long_score,
+        fundamentals=fundamentals,
+        signals=signals,
+    )
+    if trade_expression is not None:
+        summary_parts.append(trade_expression["summary"])
+
     return {
         "symbol": symbol,
         "score": score,
@@ -534,20 +698,10 @@ def _summarize_candidate(
         "entry_trigger": entry_trigger,
         "summary": ", ".join(summary_parts),
         "fundamentals": fundamentals,
+        "trade_expression": trade_expression,
         "passed_filters": passed_filters,
         "failed_filters": failed_filters,
-        "signals": {
-            "return_5d": round(return_5d, 4),
-            "return_10d": round(return_10d, 4),
-            "return_20d": round(return_20d, 4),
-            "volume_ratio": round(volume_ratio, 2),
-            "rsi_14": round(rsi_14, 2),
-            "macd_histogram": round(macd_histogram, 4),
-            "above_sma_20": above_sma_20,
-            "above_sma_50": above_sma_50,
-            "avg_dollar_volume_20": round(avg_dollar_volume_20, 2),
-            "distance_from_high_20d": round(distance_from_high_20d, 4),
-        },
+        "signals": signals,
     }
 
 
@@ -766,6 +920,8 @@ def generate_market_research(
     fundamentals_provider: Callable[[list[str]], dict[str, dict[str, Any]]] | Any | None = None,
 ) -> dict:
     """Rank a broader universe and return debate-ready candidates plus regime context."""
+    swing_experiment_mode = is_swing_experiment_mode()
+    slow_swing_mode = is_slow_swing_mode()
     fallback_symbols = fallback_symbols or DEPLOYMENT_FALLBACK_SYMBOLS
     try:
         regime = detect_market_regime(universe_bars)
@@ -792,24 +948,56 @@ def generate_market_research(
             candidates.append(candidate)
 
     candidates.sort(key=lambda item: (-item["score"], -item["long_score"], item["symbol"]))
-    long_entry_strategy = _build_long_entry_strategy(candidates, regime)
+    single_name_candidates = [candidate for candidate in candidates if is_single_name_swing_symbol(candidate.get("symbol"))]
+    long_entry_board = single_name_candidates if swing_experiment_mode else candidates
+    long_entry_strategy = _build_long_entry_strategy(long_entry_board, regime)
     deployment = CapitalDeploymentPolicy(market_regime=regime).evaluate(
         account=account,
         positions=positions or [],
     )
 
     regime_label = regime.get("label", "unknown")
+    index_trend = regime.get("index_posture", {}).get("trend", "unknown") if isinstance(regime, dict) else "unknown"
     selection_threshold = _deployment_threshold(regime_label, deployment)
-    selected = [candidate for candidate in candidates if candidate["score"] >= selection_threshold][:top_n]
+    selected_pool = long_entry_board if swing_experiment_mode else candidates
+    selected = [candidate for candidate in selected_pool if candidate["score"] >= selection_threshold][:top_n]
+    if positions:
+        selected = [candidate for candidate in selected if _is_theme_concentration_available(candidate["symbol"], positions)]
+    if swing_experiment_mode:
+        if slow_swing_mode:
+            selected = [
+                candidate
+                for candidate in selected_pool
+                if candidate["score"] >= selection_threshold
+                and _is_slow_swing_deployable_candidate(
+                    candidate,
+                    deployment=deployment,
+                    regime_label=regime_label,
+                    index_trend=index_trend,
+                    selection_threshold=selection_threshold,
+                )
+            ]
+            selected.sort(
+                key=lambda item: (-_slow_swing_preference_score(item), -item["score"], -item["long_score"], item["symbol"])
+            )
+            selected = selected[:top_n]
+        else:
+            selected = [candidate for candidate in selected if candidate.get("setup_ready")][:top_n]
 
-    deployment_candidates = _build_deployment_fallback_candidates(
-        candidates=candidates,
-        universe_bars=universe_bars,
-        fallback_symbols=fallback_symbols,
-        regime=regime,
-        deployment=deployment,
-        top_n=top_n,
-    )
+    deployment_candidates: list[dict[str, Any]] = []
+    if not swing_experiment_mode:
+        deployment_candidates = _build_deployment_fallback_candidates(
+            candidates=candidates,
+            universe_bars=universe_bars,
+            fallback_symbols=fallback_symbols,
+            regime=regime,
+            deployment=deployment,
+            top_n=top_n,
+        )
+        if positions:
+            deployment_candidates = [
+                candidate for candidate in deployment_candidates if _is_theme_concentration_available(candidate["symbol"], positions)
+            ]
     should_promote_deployment_board = (
         deployment is not None
         and deployment.is_underinvested
@@ -841,6 +1029,43 @@ def generate_market_research(
                     f"Underinvestment bias {deployment.bias}: use fallback deployment board across bonds, gold, oil, index, and blue-chip exposures before defaulting to hold. "
                     f"Top fallback candidate {lead_symbol}."
                 ),
+            },
+        }
+
+    if swing_experiment_mode and not selected:
+        top_watch_names = single_name_candidates[:top_n]
+        mode_label = "slow_swing" if slow_swing_mode else "swing"
+        no_trade_summary = (
+            "Slow swing mode is active: passive-beta fallback deployment is disabled and no strong multi-day "
+            "single-name swing thesis qualified for deployment. Keep any 30% reserve as tactical dry powder rather "
+            "than a permanent cash target. HOLD / NO TRADE. "
+            if slow_swing_mode
+            else "Swing experiment mode is active: passive-beta fallback deployment is disabled and no setup-ready "
+            "single-name swing trade qualified. HOLD / NO TRADE. "
+        )
+        strategy_summary = (
+            "Slow swing mode requires a real multi-day single-name thesis with enough edge to justify deployment. "
+            "Passive-beta fallback is blocked, dry powder is tactical rather than a fixed 30% cash anchor, and HOLD / NO TRADE remains correct when the board is weak."
+            if slow_swing_mode
+            else "Swing experiment mode requires a real single-name setup-ready trade. "
+            "Passive-beta fallback is blocked, so stay in HOLD / NO TRADE until one appears."
+        )
+        return {
+            "status": "no_trade",
+            "summary": (
+                f"{no_trade_summary}Regime: {regime['summary']}"
+            ),
+            "selected_symbols": [],
+            "candidates": top_watch_names,
+            "universe_size": len(universe_bars),
+            "selection_count": 0,
+            "regime": regime,
+            "capital_deployment": deployment.to_dict() if deployment is not None else None,
+            "long_entry_strategy": {
+                **long_entry_strategy,
+                "status": "no_trade",
+                "mode": mode_label,
+                "summary": strategy_summary,
             },
         }
 

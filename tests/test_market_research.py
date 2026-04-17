@@ -1,9 +1,17 @@
 from pathlib import Path
-from datetime import date
+from datetime import date, timedelta
+
+import pytest
 
 from trading_agent.config import Config
 from trading_agent.market_research import DEPLOYMENT_FALLBACK_SYMBOLS
 from trading_agent.strategy import WATCHLIST
+
+
+@pytest.fixture(autouse=True)
+def _legacy_default_experiment_mode(monkeypatch):
+    monkeypatch.setenv("EXPERIMENT_MODE", "off")
+    monkeypatch.delenv("TRADING_EXPERIMENT_MODE", raising=False)
 
 
 def make_config(tmp_path: Path) -> Config:
@@ -112,6 +120,32 @@ def test_generate_market_research_ranks_strong_liquid_candidates_first():
     assert research["candidates"][0]["signals"]["return_20d"] > 0
     assert research["candidates"][0]["signals"]["volume_ratio"] > 1
     assert research["regime"]["label"] == "risk_on"
+
+
+def test_generate_market_research_skips_candidates_from_overweight_theme_bucket():
+    from trading_agent.market_research import generate_market_research
+
+    universe_bars = {
+        "SPY": make_bars(start=500, step=2.2, final_volume=7_000_000),
+        "QQQ": make_bars(start=400, step=2.6, final_volume=6_500_000),
+        "IWM": make_bars(start=200, step=1.1, final_volume=4_000_000),
+        "SMH": make_bars(start=220, step=2.7, final_volume=3_800_000),
+        "AMD": make_bars(start=120, step=2.1, final_volume=2_700_000),
+        "META": make_bars(start=200, step=1.1, final_volume=1_900_000),
+    }
+
+    research = generate_market_research(
+        universe_bars,
+        top_n=2,
+        positions=[
+            {"symbol": "NVDA", "qty": 10.0, "market_value": 6500.0},
+            {"symbol": "MSFT", "qty": 5.0, "market_value": 3500.0},
+        ],
+        account={"equity": 12000.0, "cash": 2000.0, "portfolio_value": 12000.0},
+    )
+
+    assert "AMD" not in research["selected_symbols"]
+    assert any(candidate["symbol"] == "META" for candidate in research["candidates"])
 
 
 def test_generate_market_research_attaches_lightweight_fundamentals_via_injected_provider():
@@ -371,6 +405,146 @@ def test_generate_market_research_prefers_bonds_and_gold_when_no_clean_equity_se
     assert {"TLT", "GLD"}.issubset(set(research["selected_symbols"]))
     assert research["long_entry_strategy"]["status"] == "deploy_fallback"
     assert "Clean primary equity setups are not strong enough" in research["summary"]
+
+
+def test_generate_market_research_swing_experiment_blocks_passive_beta_fallback_and_returns_no_trade(monkeypatch):
+    from trading_agent.market_research import generate_market_research
+
+    monkeypatch.setenv("EXPERIMENT_MODE", "swing")
+    universe_bars = {
+        "SPY": make_bars(start=500, step=-0.02, final_volume=7_000_000),
+        "QQQ": make_bars(start=400, step=-0.03, final_volume=6_500_000),
+        "IWM": make_bars(start=200, step=-0.03, final_volume=4_000_000),
+        "SMH": make_bars(start=220, step=-0.04, final_volume=3_800_000),
+        "XLF": make_bars(start=40, step=-0.02, final_volume=2_300_000),
+        "XLE": make_bars(start=80, step=0.03, final_volume=2_100_000),
+        "XLV": make_bars(start=130, step=0.01, final_volume=1_900_000),
+        "META": make_bars(start=450, step=0.02, final_volume=2_600_000),
+        "MSFT": make_bars(start=330, step=0.015, final_volume=2_500_000),
+        "TLT": make_bars(start=90, step=0.12, final_volume=3_100_000),
+        "IEF": make_bars(start=95, step=0.05, final_volume=2_700_000),
+        "GLD": make_bars(start=180, step=0.18, final_volume=2_400_000),
+        "SGOV": make_bars(start=100, step=0.01, final_volume=1_800_000),
+    }
+
+    research = generate_market_research(
+        universe_bars,
+        top_n=4,
+        fallback_symbols=["SPY", "QQQ", "TLT", "GLD"],
+        account={"equity": 100_000.0, "cash": 78_000.0, "portfolio_value": 100_000.0},
+        positions=[{"symbol": "SPY", "qty": 2.0, "market_value": 22_000.0}],
+    )
+
+    assert research["status"] == "no_trade"
+    assert research["selected_symbols"] == []
+    assert research["selection_count"] == 0
+    assert research["long_entry_strategy"]["status"] == "no_trade"
+    assert "HOLD / NO TRADE" in research["summary"]
+    assert "Passive-beta fallback is blocked" in research["long_entry_strategy"]["summary"]
+    assert {candidate["symbol"] for candidate in research["candidates"]} <= {"META", "MSFT"}
+
+
+def test_generate_market_research_swing_experiment_prefers_defined_risk_options_for_ready_single_name(monkeypatch):
+    from trading_agent.market_research import generate_market_research
+
+    monkeypatch.setenv("EXPERIMENT_MODE", "swing")
+    breakout = [100 + (i * 0.9) for i in range(56)] + [151.0, 154.0, 157.0, 161.0]
+    universe_bars = {
+        "SPY": make_bars(start=500, step=2.2, final_volume=7_000_000),
+        "QQQ": make_bars(start=400, step=2.6, final_volume=6_500_000),
+        "IWM": make_bars(start=200, step=1.1, final_volume=4_000_000),
+        "SMH": make_bars(start=220, step=2.7, final_volume=3_800_000),
+        "XLF": make_bars(start=40, step=0.4, final_volume=2_300_000),
+        "XLE": make_bars(start=80, step=0.2, final_volume=2_100_000),
+        "XLV": make_bars(start=130, step=0.1, final_volume=1_900_000),
+        "NVDA": make_custom_bars(breakout, volume=3_000_000, final_volume=5_700_000),
+    }
+
+    research = generate_market_research(
+        universe_bars,
+        top_n=1,
+        fallback_symbols=["SPY", "QQQ"],
+        fundamentals_provider=lambda symbols: {
+            "NVDA": {
+                "trailing_pe": 52.1,
+                "forward_pe": 34.8,
+                "revenue_growth": 0.24,
+                "earnings_growth": 0.29,
+                "valuation_signal": "growth_premium",
+                "summary": "tPE 52.1x | rev +24% | EPS +29% | view growth_premium",
+            }
+        },
+    )
+
+    assert research["status"] == "ok"
+    assert research["selected_symbols"] == ["NVDA"]
+    candidate = research["candidates"][0]
+    assert candidate["symbol"] == "NVDA"
+    assert candidate["trade_expression"]["asset_class"] == "option"
+    assert candidate["trade_expression"]["defined_risk"] is True
+    assert candidate["trade_expression"]["preferred"] is True
+    assert candidate["trade_expression"]["time_horizon"] == "multi_day_swing"
+    assert candidate["trade_expression"]["same_day_timing"] is False
+    assert candidate["trade_expression"]["structure"] in {"long_call", "call_debit_spread"}
+    if candidate["trade_expression"]["structure"] == "long_call":
+        assert candidate["trade_expression"]["execution_supported"] is True
+        assert candidate["trade_expression"]["execution_blocker"] is None
+    else:
+        assert candidate["trade_expression"]["execution_supported"] is False
+        assert "single-leg long calls" in candidate["trade_expression"]["execution_blocker"]
+    assert "Defined-risk options allowed" in candidate["trade_expression"]["summary"]
+    assert all(symbol not in {"SPY", "QQQ", "VTI", "DIA", "IWM"} for symbol in research["selected_symbols"])
+
+
+def test_generate_market_research_slow_swing_deploys_strong_multi_day_pullback_without_static_cash_anchor(monkeypatch):
+    from trading_agent.market_research import generate_market_research
+
+    monkeypatch.setenv("EXPERIMENT_MODE", "slow_swing")
+    rerating_pullback = [100 + (0.5 * i) for i in range(52)] + [124.0, 123.0, 122.0, 123.0, 124.0, 125.0, 126.0, 127.0]
+    universe_bars = {
+        "SPY": make_bars(start=500, step=0.05, final_volume=7_000_000),
+        "QQQ": make_bars(start=400, step=0.02, final_volume=6_500_000),
+        "IWM": make_bars(start=200, step=-0.01, final_volume=4_000_000),
+        "SMH": make_bars(start=220, step=0.08, final_volume=3_800_000),
+        "XLF": make_bars(start=40, step=-0.01, final_volume=2_300_000),
+        "XLE": make_bars(start=80, step=0.03, final_volume=2_100_000),
+        "XLV": make_bars(start=130, step=0.0, final_volume=1_900_000),
+        "JPM": make_custom_bars(rerating_pullback, volume=2_200_000, final_volume=3_000_000),
+        "TLT": make_bars(start=90, step=0.05, final_volume=3_100_000),
+        "GLD": make_bars(start=180, step=0.06, final_volume=2_400_000),
+    }
+
+    research = generate_market_research(
+        universe_bars,
+        top_n=2,
+        fallback_symbols=["SPY", "QQQ", "TLT", "GLD"],
+        account={"equity": 100_000.0, "cash": 82_000.0, "portfolio_value": 100_000.0},
+        positions=[{"symbol": "TLT", "qty": 10.0, "market_value": 18_000.0}],
+        fundamentals_provider=lambda symbols: {
+            "JPM": {
+                "trailing_pe": 11.0,
+                "forward_pe": 10.5,
+                "revenue_growth": 0.12,
+                "earnings_growth": 0.16,
+                "valuation_signal": "rerating_candidate",
+                "next_earnings_date": (date.today() + timedelta(days=14)).isoformat(),
+                "summary": "tPE 11.0 | fPE 10.5 | rev +12% | EPS +16% | view rerating_candidate",
+            }
+        },
+    )
+
+    assert research["status"] == "ok"
+    assert research["selected_symbols"] == ["JPM"]
+    assert research["capital_deployment"]["is_underinvested"] is True
+    assert research["capital_deployment"]["available_deployment_pct"] > 0.30
+    candidate = research["candidates"][0]
+    assert candidate["symbol"] == "JPM"
+    assert candidate["setup_type"] in {"breakout", "pullback", "trend"}
+    assert candidate["setup_ready"] is False
+    assert candidate["tier"] in {"tier_1", "tier_2"}
+    assert candidate["fundamentals"]["valuation_signal"] == "rerating_candidate"
+    assert research["long_entry_strategy"]["status"] in {"standby", "ready", "watch"}
+    assert all(symbol not in {"SPY", "QQQ", "VTI", "DIA", "IWM"} for symbol in research["selected_symbols"])
 
 
 def test_review_portfolio_holdings_assigns_exit_trim_hold_add_actions_deterministically():

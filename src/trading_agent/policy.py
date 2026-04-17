@@ -6,6 +6,12 @@ from math import floor
 from pathlib import Path
 from typing import Any
 
+from trading_agent.deployment_buckets import (
+    THEME_CONCENTRATION_LIMIT_PCT,
+    long_position_theme_exposure,
+    theme_bucket_for_symbol,
+)
+
 
 @dataclass(frozen=True)
 class PolicyDecision:
@@ -48,9 +54,13 @@ class CapitalDeploymentAssessment:
 @dataclass(frozen=True)
 class CapitalDeploymentPolicy:
     market_regime: dict[str, Any] | None = None
-    baseline_min_cash_reserve_pct: float = 0.30
-    cash_reserve_adjustments_by_regime: dict[str, float] = field(default_factory=dict)
-    default_target_invested_floor_pct: float = 0.70
+    baseline_min_cash_reserve_pct: float = 0.25
+    cash_reserve_adjustments_by_regime: dict[str, float] = field(
+        default_factory=lambda: {"risk_on": -0.05, "trend": -0.05}
+    )
+    default_target_invested_floor_pct: float = 0.75
+    risk_on_target_invested_floor_pct: float = 0.80
+    trend_target_invested_floor_pct: float = 0.75
     risk_off_target_invested_floor_pct: float = 0.65
     unknown_target_invested_floor_pct: float = 0.70
     chop_target_invested_floor_pct: float = 0.65
@@ -142,6 +152,10 @@ class CapitalDeploymentPolicy:
         return round(max(self.baseline_min_cash_reserve_pct + adjustment, 0.0), 4)
 
     def _target_invested_floor_pct(self, regime_label: str | None) -> float:
+        if regime_label == "risk_on":
+            return self.risk_on_target_invested_floor_pct
+        if regime_label == "trend":
+            return self.trend_target_invested_floor_pct
         if regime_label == "risk_off":
             return self.risk_off_target_invested_floor_pct
         if regime_label in {None, "unknown"}:
@@ -175,7 +189,7 @@ class CapitalDeploymentPolicy:
             return (
                 f"Portfolio is underinvested versus its {target_invested_floor_pct:.0%} floor in a {regime_text} regime: "
                 f"cash is {cash_pct:.0%}, invested exposure is {invested_pct:.0%}, and the deployment gap is {deployment_gap_pct:.0%}. "
-                "The policy target is roughly a 30% cash reserve, not 40%+ idle cash. Do not force trades, but clean policy-compliant deployment ideas — including bonds or gold when equities are weak — deserve extra attention."
+                "The policy target is roughly a 20-25% cash reserve in constructive tapes, not 40%+ idle cash. Do not force trades, but clean policy-compliant deployment ideas — including bonds or gold when equities are weak — deserve extra attention."
             )
         if bias == "watchful_deploy":
             return (
@@ -249,6 +263,9 @@ class StrategyPolicy:
 
     def allow_stock_buy(self, symbol: str) -> PolicyDecision:
         regime_label = self._regime_label()
+        concentration_guard = self._theme_concentration_guard(symbol)
+        if concentration_guard is not None:
+            return concentration_guard
         return PolicyDecision(
             permission="stock_buy",
             allowed=True,
@@ -353,6 +370,54 @@ class StrategyPolicy:
             details={"symbol": symbol.upper()},
         )
 
+    def allow_defined_risk_option_buy(self, symbol: str, trade_expression: dict[str, Any] | None) -> PolicyDecision:
+        trade_expression = trade_expression or {}
+        structure = str(trade_expression.get("structure") or "").lower()
+        if str(trade_expression.get("asset_class") or "").lower() != "option":
+            return PolicyDecision(
+                permission="defined_risk_option_buy",
+                allowed=False,
+                reason="signal does not carry an option trade expression",
+                details={"symbol": symbol.upper(), "structure": structure or None},
+            )
+        if not bool(trade_expression.get("defined_risk")):
+            return PolicyDecision(
+                permission="defined_risk_option_buy",
+                allowed=False,
+                reason="only defined-risk option buys are allowed by policy",
+                details={"symbol": symbol.upper(), "structure": structure or None},
+            )
+        if structure != "long_call":
+            return PolicyDecision(
+                permission="defined_risk_option_buy",
+                allowed=False,
+                reason=(
+                    f"unsupported option structure for execution: {structure or 'unknown'}; "
+                    "policy currently permits only single-leg long calls"
+                ),
+                details={"symbol": symbol.upper(), "structure": structure or None},
+            )
+        if trade_expression.get("same_day_timing") is True:
+            return PolicyDecision(
+                permission="defined_risk_option_buy",
+                allowed=False,
+                reason="defined-risk option buys require a multi-day swing thesis; same-day timing trades are blocked",
+                details={"symbol": symbol.upper(), "structure": structure, "time_horizon": trade_expression.get("time_horizon")},
+            )
+        if trade_expression.get("time_horizon") not in (None, "", "multi_day_swing"):
+            return PolicyDecision(
+                permission="defined_risk_option_buy",
+                allowed=False,
+                reason="defined-risk option buys require an explicit multi-day swing thesis",
+                details={"symbol": symbol.upper(), "structure": structure, "time_horizon": trade_expression.get("time_horizon")},
+            )
+        return PolicyDecision(
+            permission="defined_risk_option_buy",
+            allowed=True,
+            reason="defined-risk single-leg long calls are allowed in paper swing experiment mode when the thesis is multi-day",
+            details={"symbol": symbol.upper(), "structure": structure, "time_horizon": trade_expression.get("time_horizon") or "multi_day_swing"},
+        )
+
     def _long_shares(self, symbol: str) -> float:
         target = symbol.upper()
         for position in self.positions:
@@ -374,3 +439,33 @@ class StrategyPolicy:
             return None
         status = self.market_regime.get("status")
         return str(status) if status is not None else None
+
+    def _theme_concentration_guard(self, symbol: str) -> PolicyDecision | None:
+        exposures = long_position_theme_exposure(self.positions)
+        invested_value = round(sum(exposures.values()), 2)
+        if invested_value <= 0:
+            return None
+
+        bucket = theme_bucket_for_symbol(symbol)
+        bucket_value = round(exposures.get(bucket, 0.0), 2)
+        bucket_pct_of_invested = round(bucket_value / invested_value, 4)
+        if bucket_pct_of_invested < THEME_CONCENTRATION_LIMIT_PCT:
+            return None
+
+        return PolicyDecision(
+            permission="stock_buy",
+            allowed=False,
+            reason=(
+                f"theme concentration guard: {bucket} already represents {bucket_pct_of_invested:.0%} "
+                f"of invested capital, above the {THEME_CONCENTRATION_LIMIT_PCT:.0%} cap"
+            ),
+            details={
+                "symbol": symbol.upper(),
+                "theme_bucket": bucket,
+                "theme_bucket_value": bucket_value,
+                "theme_bucket_pct_of_invested": bucket_pct_of_invested,
+                "max_theme_bucket_pct_of_invested": THEME_CONCENTRATION_LIMIT_PCT,
+                "invested_value": invested_value,
+                "theme_exposure": {name: round(value / invested_value, 4) for name, value in sorted(exposures.items())},
+            },
+        )

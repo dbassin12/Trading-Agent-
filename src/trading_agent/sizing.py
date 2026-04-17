@@ -12,8 +12,11 @@ actual action/multiplier choice to `decide_size`.
 
 import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
+
+from trading_agent.experiment import is_passive_beta_symbol
+from trading_agent.deployment_buckets import deployment_bucket_for_symbol
 
 # --- Confidence thresholds ---
 # Below this on either side, we always hold — too uncertain to size anything.
@@ -163,6 +166,9 @@ def _deployment_override_candidate(
         return None
     if hold_side.confidence > DEPLOYMENT_OVERRIDE_MAX_HOLD_CONFIDENCE:
         return None
+    if is_passive_beta_symbol(buy_side.symbol):
+        # Passive beta (SPY/QQQ/VTI/IWM/DIA) is operator-managed dry powder, not a bot pick.
+        return None
 
     if deployment_candidates:
         candidate_set = {str(symbol).upper() for symbol in deployment_candidates}
@@ -188,18 +194,8 @@ class CascadeHit:
     reason_chain: str
 
 
-# Mirrors market_research deployment buckets — kept inline to preserve
-# sizing.py's zero-I/O contract. Update both if bucket taxonomy changes.
-_BUCKET_MAP = {
-    "TLT": "bonds", "IEF": "bonds", "SGOV": "bonds",
-    "GLD": "gold",
-    "USO": "oil", "XLE": "oil", "XOM": "oil", "CVX": "oil",
-    "SPY": "index", "QQQ": "index", "IWM": "index", "DIA": "index", "VTI": "index",
-}
-
-
 def _bucket_for_symbol(symbol: str) -> str:
-    return _BUCKET_MAP.get(symbol.upper(), "blue_chip")
+    return deployment_bucket_for_symbol(symbol)
 
 
 def _walk_ladder(
@@ -221,6 +217,10 @@ def _walk_ladder(
         action = alt.get("action", "hold")
         confidence = alt.get("confidence", 0.0)
         bucket = alt.get("deployment_bucket", "other")
+
+        if is_passive_beta_symbol(symbol):
+            trace.append(f"  #{i+1} {symbol}: skip (passive-beta reserved for operator — not a bot deployment target)")
+            continue
 
         if action not in ("buy", "sell"):
             trace.append(f"  #{i+1} {symbol}: skip (action={action})")
@@ -348,6 +348,15 @@ def decide_size(
     if gpt_final.action == claude.action:
         action = gpt_final.action
         if action == "hold":
+            cascade = _try_cascade(
+                candidate_ladder=candidate_ladder,
+                capital_deployment=capital_deployment,
+                primary_symbol=gpt_final.symbol,
+                reject_reason=f"Both agree hold but portfolio underinvested (avg {avg_confidence:.2f})",
+                convergence=convergence,
+            )
+            if cascade:
+                return cascade
             return SizingOutcome(
                 action="hold",
                 symbol=gpt_final.symbol,

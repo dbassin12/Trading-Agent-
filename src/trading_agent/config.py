@@ -64,7 +64,7 @@ def load_config() -> Config:
         discord_webhook_url=_optional("DISCORD_WEBHOOK_URL"),
         telegram_bot_token=_optional("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_optional("TELEGRAM_CHAT_ID"),
-        max_position_pct=_float("MAX_POSITION_PCT", 0.10),
+        max_position_pct=_float("MAX_POSITION_PCT", 0.15),
         max_daily_loss_pct=_float("MAX_DAILY_LOSS_PCT", 0.03),
         max_weekly_loss_pct=_float("MAX_WEEKLY_LOSS_PCT", 0.07),
         max_total_drawdown_pct=_float("MAX_TOTAL_DRAWDOWN_PCT", 0.15),
