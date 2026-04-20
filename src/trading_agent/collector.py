@@ -11,6 +11,7 @@ from alpaca.data.timeframe import TimeFrame
 
 from trading_agent.alpaca_client import AlpacaClient
 from trading_agent.config import Config, load_config
+from trading_agent.experiment import is_swing_experiment_mode
 from trading_agent.market_research import DEPLOYMENT_FALLBACK_SYMBOLS, SCAN_UNIVERSE, generate_market_research
 from trading_agent.strategy import WATCHLIST
 
@@ -139,14 +140,19 @@ def save_market_data(
 def run_collector(config: Config | None = None) -> Path:
     """Full collection pipeline: bars + quotes + research -> JSON file."""
     config = config or load_config()
+    swing_experiment_mode = is_swing_experiment_mode()
 
     market_research = {
-        "status": "fallback",
-        "summary": "Market scan not run; using deployment watchlist.",
-        "selected_symbols": list(DEPLOYMENT_FALLBACK_SYMBOLS),
+        "status": "no_trade" if swing_experiment_mode else "fallback",
+        "summary": (
+            "Swing experiment mode active: market scan not run, passive-beta fallback disabled, defaulting to HOLD / NO TRADE."
+            if swing_experiment_mode
+            else "Market scan not run; using deployment watchlist."
+        ),
+        "selected_symbols": [] if swing_experiment_mode else list(DEPLOYMENT_FALLBACK_SYMBOLS),
         "candidates": [],
         "universe_size": len(SCAN_UNIVERSE),
-        "selection_count": len(DEPLOYMENT_FALLBACK_SYMBOLS),
+        "selection_count": 0 if swing_experiment_mode else len(DEPLOYMENT_FALLBACK_SYMBOLS),
         "regime": {
             "status": "fallback",
             "label": "unknown",
@@ -179,12 +185,16 @@ def run_collector(config: Config | None = None) -> Path:
     except Exception as exc:
         logger.warning(f"Market scan failed, falling back to deployment watchlist: {exc}")
         market_research = {
-            "status": "fallback",
-            "summary": f"Market scan failed ({exc}); using deployment watchlist.",
-            "selected_symbols": list(DEPLOYMENT_FALLBACK_SYMBOLS),
+            "status": "no_trade" if swing_experiment_mode else "fallback",
+            "summary": (
+                f"Swing experiment mode active: market scan failed ({exc}), passive-beta fallback disabled, defaulting to HOLD / NO TRADE."
+                if swing_experiment_mode
+                else f"Market scan failed ({exc}); using deployment watchlist."
+            ),
+            "selected_symbols": [] if swing_experiment_mode else list(DEPLOYMENT_FALLBACK_SYMBOLS),
             "candidates": [],
             "universe_size": len(SCAN_UNIVERSE),
-            "selection_count": len(DEPLOYMENT_FALLBACK_SYMBOLS),
+            "selection_count": 0 if swing_experiment_mode else len(DEPLOYMENT_FALLBACK_SYMBOLS),
             "regime": {
                 "status": "fallback",
                 "label": "unknown",

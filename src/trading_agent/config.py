@@ -4,6 +4,14 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from trading_agent.policy_constants import (
+    MAX_CONSECUTIVE_LOSSES,
+    MAX_DAILY_LOSS_PCT,
+    MAX_POSITION_PCT,
+    MAX_TOTAL_DRAWDOWN_PCT,
+    MAX_WEEKLY_LOSS_PCT,
+)
+
 # Load .env from project root
 _project_root = Path(__file__).resolve().parent.parent.parent
 load_dotenv(_project_root / ".env")
@@ -64,10 +72,10 @@ def load_config() -> Config:
         discord_webhook_url=_optional("DISCORD_WEBHOOK_URL"),
         telegram_bot_token=_optional("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_optional("TELEGRAM_CHAT_ID"),
-        max_position_pct=_float("MAX_POSITION_PCT", 0.15),
-        max_daily_loss_pct=_float("MAX_DAILY_LOSS_PCT", 0.03),
-        max_weekly_loss_pct=_float("MAX_WEEKLY_LOSS_PCT", 0.07),
-        max_total_drawdown_pct=_float("MAX_TOTAL_DRAWDOWN_PCT", 0.15),
-        max_consecutive_losses=int(_float("MAX_CONSECUTIVE_LOSSES", 3)),
+        max_position_pct=_float("MAX_POSITION_PCT", MAX_POSITION_PCT),
+        max_daily_loss_pct=_float("MAX_DAILY_LOSS_PCT", MAX_DAILY_LOSS_PCT),
+        max_weekly_loss_pct=_float("MAX_WEEKLY_LOSS_PCT", MAX_WEEKLY_LOSS_PCT),
+        max_total_drawdown_pct=_float("MAX_TOTAL_DRAWDOWN_PCT", MAX_TOTAL_DRAWDOWN_PCT),
+        max_consecutive_losses=int(_float("MAX_CONSECUTIVE_LOSSES", MAX_CONSECUTIVE_LOSSES)),
         db_path=db_path,
     )

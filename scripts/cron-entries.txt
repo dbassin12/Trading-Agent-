@@ -26,5 +26,25 @@
 # Hermes review check (daily 8 PM — triggers Hermes if enough scored debates)
 0 20 * * 1-5 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_hermes_check.sh >> /tmp/trading-hermes.log 2>&1
 
+# Weekly portfolio review (Sunday 9 PM ET — Alpaca snapshot + w/w deltas,
+# feeds into the synthesis an hour later)
+0 21 * * 0 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_weekly_portfolio_review.sh >> /tmp/trading-weekly-portfolio-review.log 2>&1
+
+# Weekly synthesis (Sunday 10 PM ET — reflects on last week's decisions, may
+# update atlas_brief.md / sage_brief.md and bumps brief_version so the A/B
+# rollout in run_debate.sh picks up the new coaching)
+0 22 * * 0 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_weekly_synthesis.sh >> /tmp/trading-weekly-synthesis.log 2>&1
+
 # Scout market pulse → Mission Control bridge (after existing RSS jobs)
 35 6 * * 1-5 /bin/bash /Users/davidsopenclaw/.openclaw/workspace/scripts/scout-market-feed.sh >> /tmp/scout-market-feed.log 2>&1
+
+# Monthly performance assessment (Sunday 11 PM ET — runs the SPY-beat
+# termination gate. Self-gates internally to produce a real verdict every
+# ≥28 days since experiment start; interim Sundays log "not yet" and exit 0.)
+0 23 * * 0 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_monthly_synthesis.sh >> /tmp/trading-monthly-synthesis.log 2>&1
+
+# ONE-SHOT force deployment — Monday 2026-04-20 at 9:32 AM ET.
+# Reads the pre-market debate's consensus ladder and submits buys sized to
+# deploy ~95% of available cash. Fires once (month=4 day=20 dow=1 match all).
+# REVIEW + DISABLE after it runs — leaving this in will re-fire next April.
+32 9 20 4 1 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_force_deploy.sh >> /tmp/trading-force-deploy.log 2>&1

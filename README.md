@@ -2,6 +2,12 @@
 
 Autonomous AI trading bot connecting Claude to Alpaca Markets. Paper trading first, live later.
 
+> **Start here → [docs/pipeline.html](docs/pipeline.html)** is the canonical
+> visual atlas of the whole system: pipeline diagram, cron schedule, ladder
+> cascade, and current flag state. Open it locally with `open docs/pipeline.html`
+> from the project root. Everything below is source-of-truth detail; the atlas
+> is the map.
+
 ## Setup
 
 ```bash
@@ -83,15 +89,14 @@ The first command prints the current Alpaca-backed covered-call planning snapsho
 - Module: `src/trading_agent/policy.py` via `CapitalDeploymentPolicy`
 - Purpose: treat underdeployment / cash drag as an explicit portfolio posture problem without forcing trades.
 - What it measures:
-  - cash %
-  - invested %
-  - target invested floor by regime (`risk_off` 35%, `unknown` 40%, `chop` 50%, otherwise 60%)
-  - minimum cash reserve baseline (30%)
-  - optional per-regime cash-reserve adjustments for future market-condition tuning
+  - cash and invested exposure (both as fractions of equity)
+  - target invested floor by regime — see [GUARDRAILS.md](GUARDRAILS.md) for the live values
+  - baseline minimum cash reserve — see [GUARDRAILS.md](GUARDRAILS.md)
+  - optional per-regime cash-reserve adjustments (also in [GUARDRAILS.md](GUARDRAILS.md))
   - deployment gap and bias summary
 - Behavior:
-  - baseline reserve now keeps 30% cash by default before counting any future market-condition adjustment
-  - if invested exposure is below the current floor, the portfolio is marked `UNDERINVESTED`
+  - the baseline cash reserve is honored before any market-condition adjustment
+  - if invested exposure is below the current regime floor, the portfolio is marked `UNDERINVESTED`
   - the debate prompt now tells Scout/Sage that excess cash drag is a real issue, while still saying not to force trades or bypass policy/risk controls
   - `sync_portfolio.py` now publishes a `capital_deployment` block in the live portfolio snapshot for downstream visibility
 
@@ -111,12 +116,10 @@ The first command prints the current Alpaca-backed covered-call planning snapsho
 
 ## Risk Management (code-enforced, not prompt-enforced)
 
-- Max position size: 10% of portfolio
-- Daily drawdown kill switch: 3%
-- Weekly drawdown kill switch: 7%
-- Total drawdown absolute kill: 15%
-- PDT protection: max 3 day trades per 5 business days
-- Consecutive loss pause: 3 losses
+All numeric limits — position size caps, daily / weekly / total drawdown kill
+switches, consecutive-loss pause — live in `src/trading_agent/policy_constants.py`
+and are rendered into [GUARDRAILS.md](GUARDRAILS.md). PDT protection: max 3
+day trades per 5 business days (Alpaca-enforced).
 
 ## Tests
 
@@ -131,6 +134,31 @@ pytest tests/ -v
 30 9 * * 1-5      scripts/run_cycle.sh
 0,30 10-15 * * 1-5  scripts/run_cycle.sh
 ```
+
+## Status — 2026-04-15
+
+The biggest design weakness of this system — collapsing the whole candidate
+board into one debated symbol and reflexively holding when conviction is
+weak — has been addressed in code on branch `ladder-cascade-phase-0`.
+
+- **Phase 0 (`c63c81a`)** — replaced the brittle regex JSON extractor in
+  `scripts/run_debate.sh` with a brace-balanced `json.JSONDecoder.raw_decode`
+  parser ([scripts/_extract_json.py](scripts/_extract_json.py)). Pure
+  robustness fix, no behavior change.
+- **Phase 1 (`b1cc755`)** — the cascade itself. Scout/Sage/Rebuttal prompts
+  now emit `ranked_alternatives`, consensus merges them sage-first into a
+  candidate ladder, and `decide_size` walks the ladder at the three
+  hold-return sites before defaulting to hold. Stricter thresholds
+  (`LADDER_MIN_AVG=0.55`, bucket-diversity penalty, 5-step circuit breaker)
+  keep low-conviction fallbacks from sneaking in.
+- **Feature flag**: `LADDER_CASCADE` env var — `unset` (off, default),
+  `shadow` (logs only, no behavior change), `1` (active).
+- **Behavior in production**: unchanged until the flag is set. Tests:
+  288/288 pass.
+
+For full rollout protocol, promotion criteria, and what's next, see
+[HANDOFF_LADDER_CASCADE.md](HANDOFF_LADDER_CASCADE.md) and
+[STATUS.md](STATUS.md).
 
 ## Status — 2026-04-13
 
@@ -155,7 +183,7 @@ pytest tests/ -v
 - The debate prompt now explicitly includes things like current long shares, naked short stock blocked, uncovered options blocked, and per-symbol sell / covered-call permissions.
 - Added a long-entry strategy v1 board to the debate prompts so Scout/Sage can see ranked long setups, setup type, tier, and entry triggers instead of only raw research blobs.
 - Added capital deployment policy v1 so the bot now treats underdeployment and cash drag as real portfolio issues instead of assuming high cash is automatically safe.
-- Baseline cash reserve is now **30%**, with room for future regime-based reserve adjustments.
+- Capital deployment policy now surfaces a baseline cash reserve + per-regime adjustments (see [GUARDRAILS.md](GUARDRAILS.md) for the live values).
 
 ### Latest debate runs
 
@@ -189,7 +217,7 @@ pytest tests/ -v
 - Post-capital-deployment-policy result: **HOLD**
 - Post-capital-deployment-policy consensus: Scout `hold` at 0.57, Sage `hold` at 0.55, convergence `gpt_converged`
 - Post-capital-deployment-policy execution outcome: **no trade was placed**
-- The prompt now explicitly framed underdeployment as a live issue: `Cash: $98,640.67 (98.6%)`, `Minimum cash reserve: 30.0%`, `Target invested floor: 40.0%`, `Deployment posture: UNDERINVESTED`, and `Deployment bias: deploy`.
+- (historical) The prompt now explicitly framed underdeployment as a live issue: `Cash: $98,640.67 (98.6%)`, `Minimum cash reserve: 30.0%`, `Target invested floor: 40.0%`, `Deployment posture: UNDERINVESTED`, and `Deployment bias: deploy`. Numbers shown here are the state on 2026-04-13; current thresholds live in [GUARDRAILS.md](GUARDRAILS.md).
 
 ### Research layer status
 
@@ -210,7 +238,7 @@ pytest tests/ -v
 ### Current thinking
 
 - This is still **paper trading**, not real-money deployment.
-- Sitting 100% cash in the paper portfolio forever is not a useful success condition; we do need the system to deploy some paper capital and manage it.
+- (observed) Sitting 100% cash in the paper portfolio forever is not a useful success condition; we do need the system to deploy some paper capital and manage it.
 - But forcing random trades through the debate layer is still bad validation. The right target is: a genuine debate `trade` signal should flow through consensus, risk checks, execution, logging, and Mission Control without any fake shortcuts.
 - The manual SPY buy proved the Alpaca brokerage pipe works.
 - The honest execution fix means the next genuine debate `trade` signal should now execute the debated symbol/side instead of the old `$5 SPY` stub.

@@ -114,7 +114,7 @@ def test_build_market_research_prompt_context_surfaces_ranked_long_entry_board(t
     assert "view growth_premium" in context
     assert "Use the valuation/fundamentals line to label each thesis explicitly" in context
     assert "Prefer long ideas from Tier 1/Tier 2 names" in context
-    assert "do not default to SPY/QQQ" in context
+    assert "SPY, QQQ, VTI, DIA, and IWM are forbidden buys" in context
     assert "sale / mispricing thesis" in context
 
 
@@ -246,7 +246,7 @@ def test_build_market_research_prompt_context_reframes_cash_as_tactical_dry_powd
     assert "not as a permanent target" in context
     assert "rerating candidates, pullback leaders, catalysts, relative strength" in context
     assert "never for same-day timing or intraday chasing" in context
-    assert "do not anchor every cycle to an exact 30% cash target" in context
+    assert "do not anchor every cycle to a fixed cash target" in context
 
 
 def test_build_portfolio_review_prompt_context_surfaces_hold_trim_exit_add_recommendations(tmp_path: Path):
@@ -370,11 +370,25 @@ def test_run_debate_defines_data_dir_for_summary_and_explanation_lookup():
     assert 'explanation_path = Path("$DATA_DIR/explanations/latest_explanation.json")' in script
 
 
-def test_run_debate_enables_ladder_cascade_by_default_but_preserves_override():
+def test_run_debate_defaults_ladder_cascade_to_shadow_and_sources_env():
+    """LADDER_CASCADE must default to `shadow` (log-only, no behavioral change)
+    so that a missing or unreadable `.env` never silently promotes the feature
+    to active. `.env` is sourced at bash level so operator overrides propagate
+    into every export-with-default below. (Previously: default was `1`, and
+    `.env` was never sourced at bash level — a known drift bug.)
+    """
     script = Path("/Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_debate.sh").read_text()
 
-    assert 'export LADDER_CASCADE="${LADDER_CASCADE:-1}"' in script
-    assert 'LADDER_CASCADE=shadow or LADDER_CASCADE=0 ./run_debate.sh' in script
+    # Default must be shadow, not 1
+    assert 'export LADDER_CASCADE="${LADDER_CASCADE:-shadow}"' in script
+
+    # .env must be sourced at bash level before any env-gated defaults.
+    assert 'if [ -f .env ]; then' in script
+    assert 'source .env' in script
+    # Sourcing must precede the LADDER_CASCADE export so the .env value wins.
+    source_idx = script.find('source .env')
+    ladder_idx = script.find('export LADDER_CASCADE')
+    assert 0 < source_idx < ladder_idx, "LADDER_CASCADE export must come after .env sourcing"
 
 
 def test_run_debate_sage_unavailable_path_stays_observable_and_non_executing():
@@ -408,10 +422,13 @@ def test_build_guardrails_prompt_context_returns_empty_when_file_missing(tmp_pat
 def test_repo_guardrails_file_encodes_key_operator_rules():
     content = Path("/Users/davidsopenclaw/projects/Trading-Agent-/GUARDRAILS.md").read_text()
     # Operator rules that must not drift silently — these are the things
-    # we've already burned hours rediscovering in handoffs.
-    assert "Never buy passive beta (SPY, QQQ, VTI, IWM, DIA)" in content
-    assert "30% cash reserve is tactical dry powder" in content
-    assert "70% invested floor" in content
+    # we've already burned hours rediscovering in handoffs. Numbers now live
+    # in policy_constants.py and are auto-rendered into GUARDRAILS.md, so
+    # assertions here check that the semantics survive, not specific digits.
+    assert "Passive-beta symbols the bot may NEVER buy" in content
+    assert all(sym in content for sym in ("SPY", "QQQ", "VTI", "IWM", "DIA"))
+    assert "Baseline minimum cash reserve" in content
+    assert "Target invested floor by regime" in content
     assert "No intraday / same-day options" in content
     assert "invalidation trigger" in content
 

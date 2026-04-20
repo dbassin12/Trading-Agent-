@@ -17,36 +17,48 @@ from typing import Any
 
 from trading_agent.experiment import is_passive_beta_symbol
 from trading_agent.deployment_buckets import deployment_bucket_for_symbol
+from trading_agent.policy_constants import (
+    DEPLOYMENT_OVERRIDE_MAX_HOLD_CONFIDENCE,
+    DEPLOYMENT_OVERRIDE_MIN_BUY_CONFIDENCE,
+    DEPLOYMENT_SIZE_DEFAULT,
+    DEPLOYMENT_SIZE_DEPLOY,
+    DEPLOYMENT_SIZE_WATCHFUL,
+    FULL_SIZE_AVG_CONFIDENCE,
+    LADDER_BUCKET_PENALTY,
+    LADDER_MAX_STEPS,
+    LADDER_MIN_ACTIONABLE,
+    LADDER_MIN_AVG,
+    MIN_ACTIONABLE_CONFIDENCE,
+    REDUCED_SIZE_AVG_CONFIDENCE,
+    SIZE_FULL,
+    SIZE_HALF,
+)
 
-# --- Confidence thresholds ---
-# Below this on either side, we always hold — too uncertain to size anything.
-MIN_ACTIONABLE_CONFIDENCE = 0.4
-# At or above this average, symmetric agreement earns reduced size.
-REDUCED_SIZE_AVG_CONFIDENCE = 0.5
-# Strictly above this average, symmetric agreement earns full size.
-FULL_SIZE_AVG_CONFIDENCE = 0.6
-
-# --- Deployment override thresholds ---
-# The buy-side must reach at least this confidence for the override to fire.
-DEPLOYMENT_OVERRIDE_MIN_BUY_CONFIDENCE = 0.58
-# The hold-side can't be more confident than this — a strong hold vetoes the
-# override even when the portfolio is underinvested.
-DEPLOYMENT_OVERRIDE_MAX_HOLD_CONFIDENCE = 0.66
-
-# --- Size multipliers ---
-SIZE_FULL = 1.0
-SIZE_HALF = 0.5
-# Deployment override sizes: scale with how aggressively the policy wants to
-# deploy cash. These are intentionally small — one hold vote tempered a buy.
-DEPLOYMENT_SIZE_DEPLOY = 0.25
-DEPLOYMENT_SIZE_WATCHFUL = 0.20
-DEPLOYMENT_SIZE_DEFAULT = 0.15
-
-# --- Ladder cascade thresholds (stricter than primary) ---
-LADDER_MIN_ACTIONABLE = 0.45
-LADDER_MIN_AVG = 0.55
-LADDER_BUCKET_PENALTY = 0.05
-LADDER_MAX_STEPS = 5
+# All numeric sizing thresholds live in trading_agent.policy_constants.
+# They are re-exported here as module-level names so callers that do
+# `from trading_agent.sizing import MIN_ACTIONABLE_CONFIDENCE` still work
+# and so test_sizing.py's monkeypatching of these attributes keeps working.
+__all__ = (
+    "DEPLOYMENT_OVERRIDE_MAX_HOLD_CONFIDENCE",
+    "DEPLOYMENT_OVERRIDE_MIN_BUY_CONFIDENCE",
+    "DEPLOYMENT_SIZE_DEFAULT",
+    "DEPLOYMENT_SIZE_DEPLOY",
+    "DEPLOYMENT_SIZE_WATCHFUL",
+    "FULL_SIZE_AVG_CONFIDENCE",
+    "LADDER_BUCKET_PENALTY",
+    "LADDER_MAX_STEPS",
+    "LADDER_MIN_ACTIONABLE",
+    "LADDER_MIN_AVG",
+    "MIN_ACTIONABLE_CONFIDENCE",
+    "REDUCED_SIZE_AVG_CONFIDENCE",
+    "SIZE_FULL",
+    "SIZE_HALF",
+    "DebateView",
+    "SizingOutcome",
+    "classify_sizing",
+    "decide_size",
+    "determine_convergence",
+)
 
 _DEPLOY_BIASES = frozenset({"deploy", "nudge_deploy", "watchful_deploy"})
 

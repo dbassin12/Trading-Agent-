@@ -58,7 +58,8 @@ THEME_BUCKET_MAP: dict[str, str] = {
     "COST": "defensive",
 }
 
-THEME_CONCENTRATION_LIMIT_PCT = 0.60
+# THEME_CONCENTRATION_LIMIT_PCT lives in trading_agent.policy_constants. Callers
+# should import it from there directly.
 
 
 def deployment_bucket_for_symbol(symbol: str | None) -> str:

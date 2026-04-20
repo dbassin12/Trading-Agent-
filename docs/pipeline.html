@@ -1,0 +1,1010 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Trading-Agent · Pipeline Atlas</title>
+<style>
+  :root {
+    --paper:      #faf8f4;
+    --surface:    #f2f0ea;
+    --surface-2:  #ecebe5;
+    --border:     #e1ddd2;
+    --border-2:   #c9c3b4;
+    --ink:        #1b1c1a;
+    --ink-muted:  #555551;
+    --ink-faint:  #8a8680;
+    --accent:     #2a4d4d;
+    --accent-2:   #3f6e6e;
+    --live:       #2e7d32;
+    --gated:      #b7791f;
+    --blocked:    #9b2c2c;
+    --info:       #2d5a80;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --sans:  -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+    --mono:  "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { max-width: 940px; margin: 0 auto; padding: 72px 32px 120px; }
+
+  /* ─── Header ─────────────────────────────────── */
+  header.masthead {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 40px;
+    margin-bottom: 56px;
+  }
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin-bottom: 14px;
+  }
+  h1.title {
+    font-family: var(--serif);
+    font-size: 56px;
+    line-height: 1.05;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    margin: 0 0 18px;
+  }
+  h1.title em { font-style: italic; color: var(--accent); font-weight: 500; }
+  .subtitle {
+    font-family: var(--serif);
+    font-size: 22px;
+    font-style: italic;
+    color: var(--ink-muted);
+    max-width: 600px;
+    margin: 0 0 28px;
+  }
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    align-items: center;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+  .meta-row .sep { color: var(--ink-faint); }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    border: 1px solid;
+  }
+  .badge.live    { color: var(--live);    border-color: var(--live);    background: #e8f5e9; }
+  .badge.gated   { color: var(--gated);   border-color: var(--gated);   background: #fdf6e3; }
+  .badge.blocked { color: var(--blocked); border-color: var(--blocked); background: #fdecea; }
+  .badge.info    { color: var(--info);    border-color: var(--info);    background: #e8f1fa; }
+  .badge .dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: currentColor;
+  }
+
+  /* ─── Sections ───────────────────────────────── */
+  section { margin: 72px 0; }
+  .section-num {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-faint);
+    letter-spacing: 0.12em;
+    margin-bottom: 6px;
+  }
+  h2 {
+    font-family: var(--serif);
+    font-size: 38px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    margin: 0 0 8px;
+    line-height: 1.15;
+  }
+  .lede {
+    font-family: var(--serif);
+    font-size: 19px;
+    color: var(--ink-muted);
+    font-style: italic;
+    max-width: 680px;
+    margin: 0 0 28px;
+  }
+  h3 {
+    font-family: var(--serif);
+    font-size: 22px;
+    font-weight: 600;
+    margin: 36px 0 10px;
+    letter-spacing: -0.01em;
+  }
+  p { margin: 0 0 14px; max-width: 680px; }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.88em;
+    background: var(--surface-2);
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: var(--accent);
+  }
+
+  pre {
+    font-family: var(--mono);
+    font-size: 13px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 16px 18px;
+    overflow-x: auto;
+    line-height: 1.55;
+    margin: 16px 0;
+  }
+
+  a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  a:hover { color: var(--accent-2); }
+
+  /* ─── Cards ──────────────────────────────────── */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0;
+    margin: 16px 0;
+    overflow: hidden;
+  }
+  details.card > summary {
+    cursor: pointer;
+    padding: 18px 24px;
+    font-family: var(--serif);
+    font-size: 19px;
+    font-weight: 600;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    user-select: none;
+  }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card > summary::before {
+    content: "+";
+    font-family: var(--mono);
+    font-size: 18px;
+    color: var(--accent);
+    width: 16px;
+    display: inline-block;
+    transition: transform 0.18s;
+  }
+  details.card[open] > summary::before { content: "−"; }
+  details.card > summary .sum-meta {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-faint);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  details.card .body {
+    padding: 4px 24px 24px;
+    border-top: 1px solid var(--border);
+  }
+
+  /* ─── Pipeline SVG ───────────────────────────── */
+  .pipeline-wrap {
+    margin: 28px 0;
+    padding: 28px 18px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow-x: auto;
+  }
+  .pipeline-svg { width: 100%; min-width: 820px; height: auto; display: block; }
+  .pipe-node rect { fill: var(--paper); stroke: var(--border-2); stroke-width: 1.2; }
+  .pipe-node.cascade rect { fill: #fdf6e3; stroke: var(--gated); stroke-width: 1.5; stroke-dasharray: 4 3; }
+  .pipe-node.live rect { fill: #e8f5e9; stroke: var(--live); stroke-width: 1.5; }
+  .pipe-node text { font-family: var(--sans); font-size: 13px; fill: var(--ink); }
+  .pipe-node .node-sub { font-family: var(--mono); font-size: 10px; fill: var(--ink-faint); letter-spacing: 0.04em; }
+  .pipe-arrow { stroke: var(--ink-muted); stroke-width: 1.4; fill: none; marker-end: url(#arrow); }
+  .pipe-arrow.dashed { stroke-dasharray: 5 3; stroke: var(--gated); }
+
+  /* ─── Cron timeline ──────────────────────────── */
+  .timeline {
+    position: relative;
+    padding: 20px 0 8px;
+    margin: 24px 0;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  .timeline-axis {
+    position: relative;
+    height: 3px;
+    background: var(--border);
+    margin: 40px 0 24px;
+  }
+  .tick {
+    position: absolute;
+    top: -12px;
+    transform: translateX(-50%);
+    text-align: center;
+  }
+  .tick::before {
+    content: "";
+    display: block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin: 0 auto 6px;
+  }
+  .tick.marketclose::before { background: var(--blocked); }
+  .tick-time {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .tick-label {
+    font-family: var(--sans);
+    font-size: 11px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+
+  /* ─── Threshold table ────────────────────────── */
+  table.matrix {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 20px 0;
+    font-size: 14px;
+  }
+  table.matrix th,
+  table.matrix td {
+    padding: 10px 14px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+  }
+  table.matrix th {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-weight: 500;
+  }
+  table.matrix tr:last-child td { border-bottom: none; }
+  table.matrix td code { font-size: 12px; }
+
+  /* ─── Cascade state diagram ──────────────────── */
+  .state-trio {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+    margin: 20px 0;
+  }
+  .state {
+    border: 1.5px solid var(--border-2);
+    border-radius: 8px;
+    padding: 18px;
+    background: var(--paper);
+  }
+  .state.off      { border-color: var(--ink-faint); }
+  .state.shadow   { border-color: var(--gated); background: #fdf6e3; }
+  .state.active   { border-color: var(--live); }
+  .state h4 {
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    margin: 0 0 8px;
+    color: var(--ink);
+  }
+  .state p {
+    font-size: 14px;
+    margin: 0 0 6px;
+    color: var(--ink-muted);
+  }
+  .state .env {
+    display: block;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink);
+    background: var(--surface-2);
+    padding: 4px 8px;
+    border-radius: 4px;
+    margin-top: 10px;
+  }
+
+  /* ─── Layer diagram ──────────────────────────── */
+  .layers {
+    display: grid;
+    grid-template-columns: 80px 1fr;
+    gap: 0;
+    margin: 24px 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .layer-label {
+    background: var(--accent);
+    color: var(--paper);
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    text-transform: uppercase;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px 0;
+  }
+  .layer-body { padding: 18px 22px; border-bottom: 1px solid var(--border); }
+  .layers > div:last-child { border-bottom: none; }
+  .layers > div:nth-child(odd) { border-right: 1px solid var(--border); }
+  .layer-body h4 {
+    font-family: var(--serif);
+    font-size: 17px;
+    margin: 0 0 4px;
+    font-weight: 600;
+  }
+  .layer-body p {
+    font-size: 14px;
+    margin: 0 0 6px;
+    color: var(--ink-muted);
+  }
+  .layer-body .stack {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-faint);
+  }
+
+  /* ─── Callout ────────────────────────────────── */
+  .callout {
+    border-left: 3px solid var(--accent);
+    padding: 14px 18px;
+    background: var(--surface);
+    font-style: italic;
+    font-family: var(--serif);
+    font-size: 17px;
+    color: var(--ink-muted);
+    margin: 22px 0;
+    border-radius: 0 6px 6px 0;
+  }
+  .callout.warn { border-left-color: var(--gated); background: #fdf6e3; }
+
+  /* ─── File ref ───────────────────────────────── */
+  ul.files { list-style: none; padding: 0; margin: 18px 0; }
+  ul.files li {
+    display: grid;
+    grid-template-columns: minmax(200px, 32%) 1fr;
+    gap: 16px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 14px;
+  }
+  ul.files li:last-child { border-bottom: none; }
+  ul.files li code { background: transparent; padding: 0; color: var(--accent); font-weight: 500; }
+  ul.files li .desc { color: var(--ink-muted); }
+
+  /* ─── TOC ───────────────────────────────────── */
+  nav.toc {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px 24px;
+    margin-bottom: 56px;
+  }
+  nav.toc h3 {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin: 0 0 10px;
+  }
+  nav.toc ol {
+    margin: 0;
+    padding-left: 0;
+    counter-reset: toc;
+    list-style: none;
+    columns: 2;
+    column-gap: 32px;
+  }
+  nav.toc li {
+    counter-increment: toc;
+    padding: 4px 0;
+    font-size: 15px;
+    break-inside: avoid;
+  }
+  nav.toc li::before {
+    content: counter(toc, decimal-leading-zero);
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-faint);
+    margin-right: 10px;
+  }
+  nav.toc a { text-decoration: none; color: var(--ink); }
+  nav.toc a:hover { color: var(--accent); text-decoration: underline; }
+
+  footer {
+    border-top: 1px solid var(--border);
+    padding-top: 32px;
+    margin-top: 80px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-faint);
+    line-height: 1.8;
+  }
+
+  @media (max-width: 680px) {
+    .wrap { padding: 40px 20px 80px; }
+    h1.title { font-size: 40px; }
+    h2 { font-size: 28px; }
+    nav.toc ol { columns: 1; }
+    .state-trio { grid-template-columns: 1fr; }
+    ul.files li { grid-template-columns: 1fr; }
+    .layers { grid-template-columns: 40px 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="masthead">
+  <div class="eyebrow">Trading-Agent · System Atlas</div>
+  <h1 class="title">How the <em>whole chain</em> actually works.</h1>
+  <p class="subtitle">From market data through two-AI debate, ranked-ladder fallback, and Alpaca paper execution — annotated honestly with what's live, what's gated, and what's still coming.</p>
+  <div class="meta-row">
+    <span>Last updated 2026-04-16</span>
+    <span class="sep">·</span>
+    <span class="badge gated"><span class="dot"></span>Cascade: Shadow</span>
+    <span class="sep">·</span>
+    <span class="badge info"><span class="dot"></span>Paper only</span>
+    <span class="sep">·</span>
+    <span>288/288 tests pass</span>
+  </div>
+</header>
+
+<nav class="toc">
+  <h3>Contents</h3>
+  <ol>
+    <li><a href="#tldr">The thirty-second version</a></li>
+    <li><a href="#pipeline">The full pipeline</a></li>
+    <li><a href="#layers">Three clean layers</a></li>
+    <li><a href="#debate">The debate</a></li>
+    <li><a href="#consensus">Consensus &amp; risk</a></li>
+    <li><a href="#cascade">The ladder cascade</a></li>
+    <li><a href="#cron">Cron schedule</a></li>
+    <li><a href="#state">Current state</a></li>
+    <li><a href="#files">Key files</a></li>
+    <li><a href="#next">What's next</a></li>
+  </ol>
+</nav>
+
+<!-- ════════════════════════ TLDR ════════════════════════ -->
+<section id="tldr">
+  <div class="section-num">01</div>
+  <h2>The thirty-second version.</h2>
+  <p class="lede">One sentence: three times a day, two AIs argue about a ranked candidate board and produce a paper trade — or, when conviction is weak, walk a fallback ladder instead of reflexively holding.</p>
+
+  <p>Every debate starts with <strong>market data</strong> (Alpaca bars + quotes across ~30 symbols) and a <strong>ranked candidate board</strong> produced by <code>market_research.py</code>. Two models — <strong>Scout</strong> (GPT) and <strong>Sage</strong> (Claude) — argue about what to do with the board. Scout writes a thesis, Sage critiques it, Scout rebuts. Each emits structured JSON including a primary pick plus <strong>ranked alternatives</strong>.</p>
+
+  <p>Deterministic Python then decides. <strong>Consensus</strong> merges the three positions. <strong>Sizing</strong> decides a size or routes to hold. If the decision would be hold but a viable alternative exists, the <strong>ladder cascade</strong> may redirect to the next-best candidate instead. Paper orders go to <strong>Alpaca</strong>. Everything is logged to <strong>Mission Control</strong> with a plain-English explanation.</p>
+
+  <div class="callout">The system is <strong>paper-first</strong>. No real money. Real market data, fake fills, honest audit trail. The whole point is to let judgment and discipline prove themselves before live ambitions.</div>
+</section>
+
+<!-- ════════════════════════ PIPELINE ════════════════════════ -->
+<section id="pipeline">
+  <div class="section-num">02</div>
+  <h2>The full pipeline.</h2>
+  <p class="lede">Each debate cycle moves data through eight stages. Arrows are the flow; dashed arrows are the new cascade path, currently in shadow mode.</p>
+
+  <div class="pipeline-wrap">
+    <svg class="pipeline-svg" viewBox="0 0 900 440" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0,0 L10,5 L0,10 z" fill="#555551"/>
+        </marker>
+        <marker id="arrow-dash" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0,0 L10,5 L0,10 z" fill="#b7791f"/>
+        </marker>
+      </defs>
+
+      <!-- Stage 1: Market data -->
+      <g class="pipe-node live" transform="translate(30,40)">
+        <rect width="150" height="60" rx="6"/>
+        <text x="75" y="26" text-anchor="middle" font-weight="600">Market Data</text>
+        <text x="75" y="45" text-anchor="middle" class="node-sub">collector.py</text>
+      </g>
+
+      <!-- Stage 2: Research -->
+      <g class="pipe-node live" transform="translate(220,40)">
+        <rect width="160" height="60" rx="6"/>
+        <text x="80" y="26" text-anchor="middle" font-weight="600">Ranked Board</text>
+        <text x="80" y="45" text-anchor="middle" class="node-sub">market_research.py</text>
+      </g>
+
+      <!-- Stage 3: Scout -->
+      <g class="pipe-node live" transform="translate(420,40)">
+        <rect width="140" height="60" rx="6"/>
+        <text x="70" y="26" text-anchor="middle" font-weight="600">Scout (GPT)</text>
+        <text x="70" y="45" text-anchor="middle" class="node-sub">proposes thesis</text>
+      </g>
+
+      <!-- Stage 4: Sage -->
+      <g class="pipe-node live" transform="translate(600,40)">
+        <rect width="140" height="60" rx="6"/>
+        <text x="70" y="26" text-anchor="middle" font-weight="600">Sage (Claude)</text>
+        <text x="70" y="45" text-anchor="middle" class="node-sub">contrarian critique</text>
+      </g>
+
+      <!-- Stage 5: Rebuttal -->
+      <g class="pipe-node live" transform="translate(780,40)">
+        <rect width="100" height="60" rx="6"/>
+        <text x="50" y="26" text-anchor="middle" font-weight="600">Rebuttal</text>
+        <text x="50" y="45" text-anchor="middle" class="node-sub">Scout replies</text>
+      </g>
+
+      <!-- Stage 6: Consensus -->
+      <g class="pipe-node live" transform="translate(600,160)">
+        <rect width="160" height="60" rx="6"/>
+        <text x="80" y="26" text-anchor="middle" font-weight="600">Consensus</text>
+        <text x="80" y="45" text-anchor="middle" class="node-sub">deterministic merge</text>
+      </g>
+
+      <!-- Stage 7: Sizing + cascade -->
+      <g class="pipe-node live" transform="translate(400,160)">
+        <rect width="160" height="60" rx="6"/>
+        <text x="80" y="26" text-anchor="middle" font-weight="600">Sizing</text>
+        <text x="80" y="45" text-anchor="middle" class="node-sub">decide_size()</text>
+      </g>
+
+      <!-- Cascade (dashed / gated) -->
+      <g class="pipe-node cascade" transform="translate(400,260)">
+        <rect width="160" height="60" rx="6"/>
+        <text x="80" y="26" text-anchor="middle" font-weight="600">Ladder Cascade</text>
+        <text x="80" y="45" text-anchor="middle" class="node-sub">_walk_ladder()</text>
+      </g>
+
+      <!-- Stage 8: Execute -->
+      <g class="pipe-node live" transform="translate(180,160)">
+        <rect width="160" height="60" rx="6"/>
+        <text x="80" y="26" text-anchor="middle" font-weight="600">Execute</text>
+        <text x="80" y="45" text-anchor="middle" class="node-sub">Alpaca paper</text>
+      </g>
+
+      <!-- Stage 9: Explain + MC -->
+      <g class="pipe-node live" transform="translate(180,260)">
+        <rect width="160" height="60" rx="6"/>
+        <text x="80" y="26" text-anchor="middle" font-weight="600">Explain</text>
+        <text x="80" y="45" text-anchor="middle" class="node-sub">Opus plain-English</text>
+      </g>
+      <g class="pipe-node live" transform="translate(180,360)">
+        <rect width="160" height="60" rx="6"/>
+        <text x="80" y="26" text-anchor="middle" font-weight="600">Mission Control</text>
+        <text x="80" y="45" text-anchor="middle" class="node-sub">operator dashboard</text>
+      </g>
+      <g class="pipe-node live" transform="translate(400,360)">
+        <rect width="160" height="60" rx="6"/>
+        <text x="80" y="26" text-anchor="middle" font-weight="600">Scorekeeper</text>
+        <text x="80" y="45" text-anchor="middle" class="node-sub">debate + outcome DB</text>
+      </g>
+
+      <!-- Arrows: top row left-to-right -->
+      <path class="pipe-arrow" d="M180,70 L220,70"/>
+      <path class="pipe-arrow" d="M380,70 L420,70"/>
+      <path class="pipe-arrow" d="M560,70 L600,70"/>
+      <path class="pipe-arrow" d="M740,70 L780,70"/>
+      <!-- down from rebuttal to consensus -->
+      <path class="pipe-arrow" d="M830,100 L830,140 Q830,160 810,160 L760,160"/>
+      <!-- consensus to sizing -->
+      <path class="pipe-arrow" d="M600,190 L560,190"/>
+      <!-- sizing to cascade (dashed) -->
+      <path class="pipe-arrow dashed" d="M480,220 L480,260" marker-end="url(#arrow-dash)"/>
+      <!-- cascade back up to sizing (dashed) -->
+      <path class="pipe-arrow dashed" d="M440,260 L440,220" marker-end="url(#arrow-dash)"/>
+      <!-- sizing to execute -->
+      <path class="pipe-arrow" d="M400,190 L340,190"/>
+      <!-- execute to explain -->
+      <path class="pipe-arrow" d="M260,220 L260,260"/>
+      <!-- explain to MC -->
+      <path class="pipe-arrow" d="M260,320 L260,360"/>
+      <!-- sizing also to scorekeeper -->
+      <path class="pipe-arrow" d="M480,220 L480,300 L480,360"/>
+      <!-- scorekeeper to MC -->
+      <path class="pipe-arrow" d="M400,390 L340,390"/>
+
+      <!-- Legend -->
+      <g transform="translate(590,380)">
+        <rect x="0" y="0" width="14" height="14" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2"/>
+        <text x="20" y="11" font-family="system-ui" font-size="11" fill="#555551">live in production</text>
+        <rect x="0" y="22" width="14" height="14" fill="#fdf6e3" stroke="#b7791f" stroke-width="1.2" stroke-dasharray="3,2"/>
+        <text x="20" y="33" font-family="system-ui" font-size="11" fill="#555551">gated (shadow mode)</text>
+      </g>
+    </svg>
+  </div>
+
+  <p style="font-size: 14px; color: var(--ink-muted);">The cascade box lives between <code>Sizing</code> and the hold-return path. When sizing is about to return hold, cascade walks the candidate ladder; if a viable fallback exists, sizing substitutes it before anything else sees the decision.</p>
+</section>
+
+<!-- ════════════════════════ LAYERS ════════════════════════ -->
+<section id="layers">
+  <div class="section-num">03</div>
+  <h2>Three clean layers.</h2>
+  <p class="lede">Intelligence, discipline, and operator visibility — kept strictly separate so each can fail or evolve without the others.</p>
+
+  <div class="layers">
+    <div class="layer-label">L1 · Debate</div>
+    <div class="layer-body">
+      <h4>Scout + Sage + Rebuttal</h4>
+      <p>Two adversarial models argue over a ranked board. Scout drafts the thesis, Sage pokes holes, Scout responds. This is where judgment lives. Anything the models emit is opinion until Layer 2 validates it.</p>
+      <div class="stack">GPT-5.4 · Claude Opus 4.6 · multi-turn · tool use · JSON output</div>
+    </div>
+
+    <div class="layer-label">L2 · Discipline</div>
+    <div class="layer-body">
+      <h4>Consensus · Sizing · Risk · Kill switch · Cascade</h4>
+      <p>Pure Python. No ML, no prompts. Boring arithmetic and if/else. This is the audit surface — every decision this layer makes is deterministic and inspectable. The ladder cascade lives here too, as a pure function walk over alternatives.</p>
+      <div class="stack">consensus.py · sizing.py · policy.py · watchdog.py · pure functions</div>
+    </div>
+
+    <div class="layer-label">L3 · Visibility</div>
+    <div class="layer-body">
+      <h4>Mission Control + Scorekeeper + Opus Explanation</h4>
+      <p>The operator-facing surface. Every debate, every decision, every trade is archived to <code>scorekeeper.db</code>. Mission Control at <code>localhost:7777/alpaca-trading</code> renders the live portfolio, latest debate, and plain-English explanation. If the operator can't see it, the system failed.</p>
+      <div class="stack">Next.js 16 · SQLite · Opus 4.6 explanation · Discord + Telegram notify</div>
+    </div>
+  </div>
+</section>
+
+<!-- ════════════════════════ DEBATE ════════════════════════ -->
+<section id="debate">
+  <div class="section-num">04</div>
+  <h2>The debate.</h2>
+  <p class="lede">Adversarial reasoning catches blind spots a single model misses — and now, each side must also rank its alternatives.</p>
+
+  <details class="card" open>
+    <summary>What Scout does <span class="sum-meta">GPT-5.4 · goes first</span></summary>
+    <div class="body">
+      <p>Scout reads the market snapshot, the ranked candidate board, the capital-deployment posture, and any Hermes coaching brief. It drafts a thesis: which symbol, which side, how confident. Scout can use tools mid-analysis — it can pull extra data if something catches its eye.</p>
+      <p><strong>New in Phase 1:</strong> Scout must also emit <code>ranked_alternatives</code> — 2–3 next-best deployment candidates, preferring a <em>different deployment bucket</em> than the primary. If Scout picks NVDA, the alternatives should bias toward bonds (TLT), gold (GLD), or index (SPY).</p>
+    </div>
+  </details>
+
+  <details class="card">
+    <summary>What Sage does <span class="sum-meta">Claude Opus · contrarian</span></summary>
+    <div class="body">
+      <p>Sage reads Scout's thesis and is instructed to find what Scout missed. Sage is the adversarial voice — its job is to resist consensus. If both models easily agree, one of them probably underthought the problem.</p>
+      <p>Sage emits its own action/confidence and its own <code>ranked_alternatives</code>. When alternatives are merged downstream, <strong>Sage's alternatives win ties</strong> — its contrarian framing produces more interesting fallbacks than Scout's first-pass list.</p>
+    </div>
+  </details>
+
+  <details class="card">
+    <summary>The rebuttal <span class="sum-meta">Scout reconsiders</span></summary>
+    <div class="body">
+      <p>Scout reads Sage's critique and either defends the original thesis with new evidence or updates the position. If Scout flips, confidence is typically discounted in the consensus matrix — a model that changed its mind should carry less weight than one that didn't need to.</p>
+    </div>
+  </details>
+
+  <div class="callout">Nothing the debate says becomes a trade until Layer 2 validates it. The debate produces <em>reasoning artifacts</em> — JSON files with a position and alternatives — that Python then interprets deterministically.</div>
+</section>
+
+<!-- ════════════════════════ CONSENSUS ════════════════════════ -->
+<section id="consensus">
+  <div class="section-num">05</div>
+  <h2>Consensus &amp; risk.</h2>
+  <p class="lede">The boring, deterministic layer — and therefore the trustworthy one.</p>
+
+  <p>Consensus reads Scout's rebuttal, Sage's position, and (for tie-breaking) Scout's initial take. It produces a single <code>ConsensusDecision</code> with action, symbol, confidence, a merged candidate ladder, and a ladder trace. Then <code>decide_size()</code> decides whether the decision becomes a trade or a hold — and whether cascade should rescue it.</p>
+
+  <h3>The decision matrix</h3>
+  <table class="matrix">
+    <thead><tr><th>Condition</th><th>Outcome</th><th>Size</th></tr></thead>
+    <tbody>
+      <tr><td>Both agree + avg conf &gt; 0.6</td><td><strong>TRADE</strong></td><td>1.0×</td></tr>
+      <tr><td>Scout flipped after Sage's critique</td><td><strong>TRADE</strong> (reduced conviction)</td><td>0.5×</td></tr>
+      <tr><td>Any confidence &lt; 0.4</td><td>HOLD <span class="badge gated" style="font-size: 10px; padding: 2px 6px;">cascade probes here</span></td><td>—</td></tr>
+      <tr><td>They disagree, Scout held firm</td><td>HOLD <span class="badge gated" style="font-size: 10px; padding: 2px 6px;">cascade probes here</span></td><td>—</td></tr>
+      <tr><td>Both agree but avg &lt; 0.5</td><td>HOLD <span class="badge gated" style="font-size: 10px; padding: 2px 6px;">cascade probes here</span></td><td>—</td></tr>
+      <tr><td>Kill switch active</td><td><strong>BLOCKED</strong></td><td>—</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Hard risk rails (code-enforced, never prompt-enforced)</h3>
+  <ul style="font-size: 14px; color: var(--ink-muted);">
+    <li>Single position ≤ <strong>10%</strong> of portfolio</li>
+    <li>Minimum cash reserve <strong>30%</strong> baseline</li>
+    <li>Daily drawdown kill: <strong>3%</strong></li>
+    <li>Weekly drawdown kill: <strong>7%</strong></li>
+    <li>Absolute drawdown kill: <strong>15%</strong></li>
+    <li>PDT protection: ≤ <strong>3</strong> day trades / 5 business days</li>
+    <li>Consecutive-loss pause after <strong>3</strong> losses</li>
+  </ul>
+</section>
+
+<!-- ════════════════════════ CASCADE ════════════════════════ -->
+<section id="cascade">
+  <div class="section-num">06</div>
+  <h2>The ladder cascade.</h2>
+  <p class="lede">The biggest design change this cycle — turning a single-pick funnel into a ranked deployment ladder.</p>
+
+  <p>Before Phase 1, if the debate's primary pick failed conviction, the system defaulted to hold. Even if Scout and Sage had named better alternatives, nothing looked at them. The portfolio sat at 78–83% cash against a 30% reserve target — chronic underdeployment masquerading as caution.</p>
+
+  <p>The cascade is a pure-Python walk over the candidate ladder at every hold-return site. It never talks to an LLM. It re-uses alternatives the debate already produced. When the primary fails, it evaluates alternatives against <strong>stricter</strong> thresholds than the primary and, if one passes, substitutes it.</p>
+
+  <h3>Threshold math</h3>
+  <table class="matrix">
+    <thead><tr><th>Guardrail</th><th>Value</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>LADDER_MIN_AVG</code></td><td>0.55</td><td>Strictly higher than primary's 0.50 avg threshold</td></tr>
+      <tr><td><code>LADDER_MIN_ACTIONABLE</code></td><td>0.45</td><td>Strictly higher than primary's 0.40</td></tr>
+      <tr><td><code>LADDER_BUCKET_PENALTY</code></td><td>0.05</td><td>Subtracted from confidence if alt shares primary's deployment bucket</td></tr>
+      <tr><td><code>LADDER_MAX_STEPS</code></td><td>5</td><td>Circuit breaker — never walk beyond top 5</td></tr>
+      <tr><td>Deployment bias gate</td><td><code>deploy / nudge_deploy / watchful_deploy</code></td><td>Cascade only fires when portfolio is materially underinvested</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Three states</h3>
+  <div class="state-trio">
+    <div class="state off">
+      <h4>Off · default</h4>
+      <p>Cascade never runs. Hold-return sites behave exactly as pre-Phase-1.</p>
+      <span class="env">LADDER_CASCADE=</span>
+    </div>
+    <div class="state shadow">
+      <h4>Shadow · now</h4>
+      <p>Cascade runs, logs what it <em>would</em> do, but never changes the outcome. Safe observation mode.</p>
+      <span class="env">LADDER_CASCADE=shadow</span>
+    </div>
+    <div class="state active">
+      <h4>Active · after promotion</h4>
+      <p>Cascade runs and substitutes a viable alternative for the symbol. Portfolio cash% should start drifting toward the 70% target.</p>
+      <span class="env">LADDER_CASCADE=1</span>
+    </div>
+  </div>
+
+  <div class="callout warn"><strong>Currently:</strong> the repo is pinned to <code>LADDER_CASCADE=shadow</code> in <code>.env</code>. First shadow entries will appear in <code>data/logs/debate-*.log</code> once the next debate cron fires. Promotion criteria: ≥10 cascade fires observed, ≥70% reasonable on eyeball review, zero parse failures.</div>
+
+  <h3>Where cascade probes</h3>
+  <p>Three specific hold-return sites inside <code>decide_size()</code>:</p>
+  <ul style="font-size: 14px; color: var(--ink-muted);">
+    <li><strong>Site 1 · Low confidence.</strong> Either model's confidence fell below actionable threshold. The primary may be weak but an alternative might be clean.</li>
+    <li><strong>Site 2 · Both agree but weak average.</strong> Scout and Sage both said buy but average confidence is below 0.5. Alternative may have higher conviction.</li>
+    <li><strong>Site 3 · Disagreement.</strong> Scout buy, Sage sell. The disagreement poisons the primary but the ladder may have an uncontested fallback.</li>
+  </ul>
+</section>
+
+<!-- ════════════════════════ CRON ════════════════════════ -->
+<section id="cron">
+  <div class="section-num">07</div>
+  <h2>Cron schedule.</h2>
+  <p class="lede">Three scheduled debates per market day. Each stands alone — no debate depends on the previous one's output.</p>
+
+  <div class="timeline">
+    <div class="timeline-axis">
+      <div class="tick" style="left: 5%;">
+        <div class="tick-time">09:00</div>
+        <div class="tick-label">Morning · pre-open thesis</div>
+      </div>
+      <div class="tick" style="left: 35%;">
+        <div class="tick-time">12:30</div>
+        <div class="tick-label">Midday · check-in</div>
+      </div>
+      <div class="tick" style="left: 70%;">
+        <div class="tick-time">15:45</div>
+        <div class="tick-label">Pre-close · hold/exit?</div>
+      </div>
+      <div class="tick marketclose" style="left: 78%;">
+        <div class="tick-time">16:00</div>
+        <div class="tick-label">Market close</div>
+      </div>
+      <div class="tick" style="left: 95%;">
+        <div class="tick-time">20:00</div>
+        <div class="tick-label">Hermes review trigger</div>
+      </div>
+    </div>
+  </div>
+
+  <h3>Continuous jobs (market hours)</h3>
+  <table class="matrix">
+    <thead><tr><th>What</th><th>Cadence</th><th>Script</th></tr></thead>
+    <tbody>
+      <tr><td>Debate cycle</td><td>3×/day (above)</td><td><code>scripts/run_debate.sh</code></td></tr>
+      <tr><td>Watchdog (stop losses, heartbeat)</td><td>every 15 min</td><td><code>scripts/run_watchdog.sh</code></td></tr>
+      <tr><td>Portfolio sync to Mission Control</td><td>every 30 min</td><td>via <code>sync_portfolio.py</code></td></tr>
+      <tr><td>Hermes coaching review</td><td>daily 20:00 ET</td><td><code>scripts/run_hermes_check.sh</code></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ════════════════════════ STATE ════════════════════════ -->
+<section id="state">
+  <div class="section-num">08</div>
+  <h2>Current state.</h2>
+  <p class="lede">What's running, what's gated, and what's explicitly paused.</p>
+
+  <table class="matrix">
+    <thead><tr><th>System</th><th>Status</th><th>Note</th></tr></thead>
+    <tbody>
+      <tr><td>Trading debate pipeline</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td>Scout → Sage → rebuttal → consensus</td></tr>
+      <tr><td>Alpaca paper execution</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td>Orders reaching paper account; last verified 2026-04-17</td></tr>
+      <tr><td>Constitutional guardrails</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td><code>GUARDRAILS.md</code> injected into all 3 prompts, ahead of policy context</td></tr>
+      <tr><td>Decision journal</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td>First real record written 2026-04-17 02:59 (<code>NVDA-buy-0d35d713</code>)</td></tr>
+      <tr><td>Weekly portfolio review</td><td><span class="badge info"><span class="dot"></span>Scheduled</span></td><td>Sun 21:00 ET cron wired; first run pending</td></tr>
+      <tr><td>Weekly synthesis (brief update)</td><td><span class="badge info"><span class="dot"></span>Scheduled</span></td><td>Sun 22:00 ET cron wired; reads portfolio snapshot as input</td></tr>
+      <tr><td>Harness health probes</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td>OpenClaw <code>/health</code> + <code>track_record.json</code> readability, 3s timeout</td></tr>
+      <tr><td>Market-closed bypass (paper)</td><td><span class="badge gated"><span class="dot"></span>Opt-in</span></td><td><code>TRADING_ALLOW_MARKET_CLOSED=1</code>; refuses in live mode</td></tr>
+      <tr><td>Mission Control historical view</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td>Reads <code>scorekeeper.db</code>; shows Opus explanations</td></tr>
+      <tr><td>Portfolio review engine v1</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td>Deterministic, prompt-visible, synced to MC</td></tr>
+      <tr><td>Cascade on unanimous-HOLD</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td>Now fires when both models agree HOLD + underinvested + deploy bias</td></tr>
+      <tr><td>Passive-beta block</td><td><span class="badge live"><span class="dot"></span>Live</span></td><td>Unconditional in <code>sizing.py</code> (was previously gated on swing mode)</td></tr>
+      <tr><td>Live valuation v2 (DCF, IRR, max-buy)</td><td><span class="badge blocked"><span class="dot"></span>Deferred</span></td><td>Next major lift after cascade is promoted</td></tr>
+      <tr><td>Mode-mismatch execute gate fix</td><td><span class="badge blocked"><span class="dot"></span>Deferred</span></td><td>Root cause of 2026-04-16 cash stall; needs its own design pass</td></tr>
+      <tr><td>Scout fallback chain</td><td><span class="badge blocked"><span class="dot"></span>Intentionally None</span></td><td>OpenClaw-only; no claude-cli, no gemini (see Resilience section)</td></tr>
+      <tr><td>Installed trading cron jobs</td><td><span class="badge live"><span class="dot"></span>Installed</span></td><td>Verified via <code>crontab -l</code> on 2026-04-17</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ════════════════════════ FILES ════════════════════════ -->
+<section id="files">
+  <div class="section-num">09</div>
+  <h2>Key files.</h2>
+  <p class="lede">If something in this atlas is wrong, these files are the source of truth.</p>
+
+  <ul class="files">
+    <li><code>src/trading_agent/consensus.py</code><span class="desc">Deterministic merge of Scout/Sage/Rebuttal into a single <code>ConsensusDecision</code>. Threads the candidate ladder.</span></li>
+    <li><code>src/trading_agent/sizing.py</code><span class="desc">Position sizing + the ladder cascade engine. <code>_walk_ladder</code>, <code>_try_cascade</code>, and the three probe sites live here. As of 2026-04-17, cascade also fires at unanimous-HOLD and passive beta is unconditionally blocked.</span></li>
+    <li><code>src/trading_agent/market_research.py</code><span class="desc">Broad-universe scan + ranked candidate board with deployment buckets.</span></li>
+    <li><code>src/trading_agent/policy.py</code><span class="desc">Instrument permissions + capital deployment posture (the "deploy / balanced / defensive" bias that gates cascade).</span></li>
+    <li><code>src/trading_agent/execute_consensus.py</code><span class="desc">Turns a consensus artifact into a paper order. Refuses invalid trades cleanly. Writes a decision-journal record on successful submit; honors <code>TRADING_ALLOW_MARKET_CLOSED=1</code> on paper.</span></li>
+    <li><code>src/trading_agent/debate_helpers.py</code><span class="desc">Prompt-context builders: <code>guardrails_context()</code>, <code>policy_context()</code>, <code>market_research_context()</code>, <code>portfolio_review_context()</code>. Injected into all three debate prompts.</span></li>
+    <li><code>src/trading_agent/decision_journal.py</code><span class="desc">Per-trade record writer. Non-blocking — journaling failures never abort a submit.</span></li>
+    <li><code>src/trading_agent/weekly_portfolio_review.py</code><span class="desc">Sunday 21:00 snapshot of Alpaca state + w/w deltas. Writes markdown + machine-readable <code>last_snapshot.json</code>.</span></li>
+    <li><code>src/trading_agent/weekly_synthesis.py</code><span class="desc">Sunday 22:00 reflection. Reads last 7 days of decisions + portfolio snapshot; single Opus call may update coaching briefs.</span></li>
+    <li><code>src/trading_agent/harness_health.py</code><span class="desc">OpenClaw + Hermes probes. Stdlib only (urllib + json), 3s timeout, never raises.</span></li>
+    <li><code>src/trading_agent/hermes_guard.py</code><span class="desc">Step 0 coaching kill-switch. CLI now emits both <code>status</code> (coaching) and <code>harness</code> (infra) fields.</span></li>
+    <li><code>scripts/run_debate.sh</code><span class="desc">The orchestrator. Runs Scout, Sage, Rebuttal, consensus, scorekeeper, execution, explanation. Parses harness status and degrades gracefully.</span></li>
+    <li><code>scripts/overnight_deploy_loop.sh</code><span class="desc">Paper-only loop. Refuses in live mode. Auto-sets <code>TRADING_ALLOW_MARKET_CLOSED=1</code>.</span></li>
+    <li><code>scripts/run_weekly_portfolio_review.sh</code> + <code>scripts/run_weekly_synthesis.sh</code><span class="desc">Sunday cron wrappers for the learning loop.</span></li>
+    <li><code>scripts/_extract_json.py</code><span class="desc">Phase 0 defensive extractor — handles JSON with nested arrays. Replaced the brittle regex.</span></li>
+    <li><code>GUARDRAILS.md</code><span class="desc">Constitutional rules. Read and injected into every debate; precedence over coaching briefs.</span></li>
+    <li><code>models.json</code><span class="desc">Scout + Sage provider chains. Scout is openclaw-only by design (no claude-cli, no gemini).</span></li>
+    <li><code>.env</code><span class="desc">Runtime configuration including <code>LADDER_CASCADE</code>. Never checked in.</span></li>
+    <li><code>STATUS.md</code><span class="desc">Session-by-session state of the system. Start here when resuming work.</span></li>
+    <li><code>HERMES_HANDOFF_2026-04-17_0251_EDT.md</code><span class="desc">Current handoff; full session change log + risks.</span></li>
+    <li><code>HANDOFF_LADDER_CASCADE.md</code><span class="desc">Full rollout protocol for shadow → active → flag removal.</span></li>
+    <li><code>AGENT_JOURNEY.md</code><span class="desc">Narrative of how the system evolved, including lessons from failed attempts.</span></li>
+  </ul>
+</section>
+
+<!-- ════════════════════════ GUARDRAILS (Phase 1 — 2026-04-17) ════════════════════════ -->
+<section id="guardrails">
+  <div class="section-num">10</div>
+  <h2>Constitutional guardrails.</h2>
+  <p class="lede">Rules the bot cannot talk itself out of — separated from coaching, which can.</p>
+
+  <p>Before 2026-04-17, operator rules lived in two places: the Hermes coaching briefs (which evolve with performance) and scattered Python checks. Coaching briefs are <em>meant</em> to drift — they learn from last week's wins and losses. But operator rules like "never buy passive beta" or "30% cash is dry powder, not an optimization target" shouldn't drift. When they share the same prompt slot as coaching, they can be unintentionally softened.</p>
+
+  <p>The fix is a single file at the repo root: <code>GUARDRAILS.md</code>. It's read at Step 3 of every debate and injected into Scout's, Sage's, and Scout's rebuttal prompts — <em>before</em> the softer <code>POLICY_CONTEXT</code> block. The markdown text itself has a precedence clause: <em>"If a coaching brief conflicts with these rules, follow these rules."</em></p>
+
+  <h3>What's in there</h3>
+  <ul class="files">
+    <li><code>Never SPY/QQQ/VTI/IWM/DIA</code><span class="desc">Passive beta is operator-managed dry powder. The block in <code>sizing.py</code> is now unconditional (was previously gated on swing mode).</span></li>
+    <li><code>Max 5% / 20% concentration</code><span class="desc">Per-position + portfolio-wide caps.</span></li>
+    <li><code>30% cash is tactical</code><span class="desc">Not a per-cycle optimization target — reserved for sell-off dislocations.</span></li>
+    <li><code>Thesis + invalidation + horizon</code><span class="desc">Every BUY signal must name all three. Weekly synthesis reads these back to score thesis validity.</span></li>
+  </ul>
+
+  <div class="callout">A test (<code>test_repo_guardrails_file_encodes_key_operator_rules</code>) pins the exact rule strings. If anyone edits <code>GUARDRAILS.md</code> and deletes "Never buy passive beta," the test fails loudly. Cheap tripwire, saves an hour of debugging when the bot inexplicably buys SPY again.</div>
+</section>
+
+<!-- ════════════════════════ LEARNING LOOP (Phase 2 + 2.5) ════════════════════════ -->
+<section id="learning-loop">
+  <div class="section-num">11</div>
+  <h2>The learning loop.</h2>
+  <p class="lede">Every trade writes a record. Every Sunday, those records become next week's coaching.</p>
+
+  <p>The bot was already logging debate outcomes to the scorekeeper DB (win rates, calibration, convergence mix). What was missing was the <em>why</em> layer — when we bought NVDA at 0.525 confidence, what was the thesis? The invalidation trigger? How did the portfolio look at decision time? Without that, the Sunday reflection had numbers but no narrative to attach to them.</p>
+
+  <h3>Three stages</h3>
+
+  <table class="matrix">
+    <thead><tr><th>Stage</th><th>When</th><th>What it writes</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Capture</strong> <code>decision_journal.py</code></td><td>Every successful order submit</td><td><code>data/decisions/YYYY-MM-DD-SYMBOL-action-hash.json</code> — thesis, valuation, convergence, portfolio snapshot</td></tr>
+      <tr><td><strong>Reflect</strong> <code>weekly_portfolio_review.py</code></td><td>Sun 21:00 ET</td><td><code>data/portfolio/weekly_snapshot_YYYY-Www.md</code> + <code>last_snapshot.json</code> for w/w deltas</td></tr>
+      <tr><td><strong>Coach</strong> <code>weekly_synthesis.py</code></td><td>Sun 22:00 ET</td><td><code>data/hermes/weekly_synthesis_YYYY-Www.md</code>; may rewrite <code>atlas_brief.md</code> + bump <code>brief_version</code></td></tr>
+    </tbody>
+  </table>
+
+  <p>The two Sunday jobs run in sequence: the 21:00 portfolio review snapshots Alpaca state + computes week-over-week deltas, then the 22:00 synthesis reads that snapshot as an input to the Opus reflection prompt. This lets the synthesis ask richer questions — <em>"This week we submitted 6 BUY signals but invested_pct barely moved — is that an execution problem or a signal problem?"</em> — instead of just summarizing decisions in a vacuum.</p>
+
+  <h3>Safety guards in the synthesis</h3>
+  <ul class="files">
+    <li><code>MIN_DECISIONS_FOR_BRIEF_UPDATE = 5</code><span class="desc">Below this threshold, synthesis stubs the response and refuses to modify briefs. Protects against overfitting on a thin week.</span></li>
+    <li><code>empty-string briefs → no change</code><span class="desc">If the model hallucinates a blank replacement brief, we don't silently wipe existing coaching.</span></li>
+    <li><code>Injected <code>claude_invoker</code></code><span class="desc">Tests pass a mock — the network is never hit in CI.</span></li>
+  </ul>
+
+  <div class="callout">When the synthesis proposes a brief change, it bumps <code>learnings.json.brief_version</code>. The existing A/B rollout machinery in <code>run_debate.sh</code> sees the version bump and starts alternating new vs. old briefs across cycles, letting the Hermes guard measure whether the new coaching is actually better.</div>
+</section>
+
+<!-- ════════════════════════ RESILIENCE (Phase 3) ════════════════════════ -->
+<section id="resilience">
+  <div class="section-num">12</div>
+  <h2>Harness resilience.</h2>
+  <p class="lede">Fail-fast when the infrastructure is sick, not fail-dirty with the wrong provider.</p>
+
+  <p>The bot depends on two harnesses: <strong>OpenClaw</strong> (routes Scout's calls through ChatGPT Plus OAuth — free under subscription) and <strong>Hermes</strong> (the coaching briefs + scorekeeper that inject learnings into each debate). Either can break. The previous design would simply hang or crash when they did.</p>
+
+  <p>The new <code>harness_health.py</code> probes both at Step 0 of every debate:</p>
+
+  <ul class="files">
+    <li><code>probe_openclaw()</code><span class="desc">GET <code>http://localhost:18789/health</code> with a 3-second timeout. Checks <code>{"ok": true}</code> or <code>{"status": "live"}</code>.</span></li>
+    <li><code>probe_hermes()</code><span class="desc">Can we parse <code>data/hermes/track_record.json</code> and does it have the <code>track_record</code> root key?</span></li>
+  </ul>
+
+  <p><code>hermes_guard</code>'s CLI now emits both the original coaching-quality status AND a <code>harness</code> field. <code>run_debate.sh</code> parses the field, exports <code>OPENCLAW_DEGRADED=1</code> / <code>HERMES_DEGRADED=1</code>, and emits a Discord/Telegram alert on either. If the guard itself crashes, the shell fallback JSON assumes both are degraded — <em>degrade open, not closed</em>.</p>
+
+  <h3>Why Scout has no fallback</h3>
+
+  <p>An earlier draft of this work added <code>claude-cli opus</code> as Scout's fallback in <code>models.json</code>. That was reverted. Three reasons:</p>
+  <ul class="files">
+    <li><code>Anthropic blocks it</code><span class="desc">claude-cli invoked in a Scout context is subject to Anthropic's OAuth limits on third-party tooling. It wouldn't even run.</span></li>
+    <li><code>Breaks provider diversity</code><span class="desc">Scout=OpenAI + Sage=Claude is the whole point. Routing Scout to Claude collapses that invariant and doubles Claude Max quota usage.</span></li>
+    <li><code>Gemini rejected by operator</code><span class="desc">No direct Gemini in the bot's shell-level fallback chain.</span></li>
+  </ul>
+
+  <p>So if OpenClaw's gateway dies, Scout has no secondary. The kill switch activates, the cycle is skipped, the operator is alerted loudly. The next scheduled cron attempt tries fresh. <strong>Fail-fast beats fail-dirty</strong> when the alternative is submitting trades based on a wrong-provider model that violates the whole architecture.</p>
+
+  <div class="callout">A test (<code>test_models_json_scout_is_openclaw_only_never_anthropic</code>) uses negative assertions against both <code>claude-cli</code> and <code>gemini</code> in Scout's chain. Future PRs can't silently re-add either without failing CI.</div>
+</section>
+
+<!-- ════════════════════════ NEXT ════════════════════════ -->
+<section id="next">
+  <div class="section-num">13</div>
+  <h2>What's next.</h2>
+  <p class="lede">This atlas is a snapshot. The roadmap is not.</p>
+
+  <h3>Immediate</h3>
+  <p>Watch shadow cascade output for ~3–5 days. When promotion criteria are met (≥10 fires, ≥70% reasonable, zero parse failures), flip <code>LADDER_CASCADE=1</code> and observe for 2 weeks. Expected signal: cash% drifts from 78–83% toward 70%.</p>
+
+  <h3>Medium term</h3>
+  <p>Valuation v2 — port DCF, scenario weighting, implied annual return, and max-buy from the existing valuation lab. This is the next major lift after cascade is fully promoted.</p>
+
+  <h3>Long-horizon</h3>
+  <p>Multi-position signals. Today every decision is one-symbol. The end-state is a real allocator that can emit "buy 0.2× TLT + 0.2× NVDA simultaneously" — portfolio-shape thinking, not just next-trade thinking. This is Option C from the original single-candidate handoff, and it depends on a multi-position signal schema arriving first.</p>
+
+  <div class="callout">The cascade is a structural patch, not a redesign. It stops the bleed. The real allocator is still the north star.</div>
+</section>
+
+<footer>
+  TRADING-AGENT · PIPELINE ATLAS<br>
+  Written 2026-04-16 · extended 2026-04-17 (sections 10–12: guardrails, learning loop, harness resilience)<br>
+  Pairs with <a href="ARCHITECTURE.md">ARCHITECTURE.md</a>, <a href="../STATUS.md">STATUS.md</a>, <a href="../HERMES_HANDOFF_2026-04-17_0251_EDT.md">HERMES_HANDOFF_2026-04-17_0251_EDT.md</a><br>
+  Paper trading only · no real money · honest audit trail
+</footer>
+
+</div>
+</body>
+</html>

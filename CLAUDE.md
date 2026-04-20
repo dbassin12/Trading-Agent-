@@ -22,11 +22,11 @@ Multi-agent system inspired by the OpenClaw pattern:
 
 ## Key Rules
 
-- Never risk more than 20% of portfolio on a single position
-- Always maintain a cash reserve (minimum 30% baseline; market-condition adjustments can raise/lower it later)
-- Use stop-losses on every position
-- Paper trade first — never go live without explicit confirmation
-- All trades must be logged with reasoning
+- **All numeric thresholds** (position size caps, cash-reserve floors, drawdown kill-switches, confidence thresholds, trailing-stop widths, etc.) live in `src/trading_agent/policy_constants.py` and are auto-rendered into [GUARDRAILS.md](GUARDRAILS.md). Do not duplicate numbers into markdown — CI enforces sync via `tests/test_guardrails_consistency.py`.
+- Paper trade first — never go live without explicit confirmation.
+- Every BUY must carry a machine-enforced thesis, invalidation trigger, and expected holding period in days (consensus module rejects buys missing these fields).
+- Every filled position gets an Alpaca-native trailing-stop attached automatically; trail width comes from `policy_constants.TRAILING_STOP_PCT_*`.
+- All trades are logged with reasoning to `data/decisions/`.
 
 ## Port Rules
 

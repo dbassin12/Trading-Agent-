@@ -20,6 +20,7 @@ from alpaca.trading.requests import (
     GetOrdersRequest,
     LimitOrderRequest,
     MarketOrderRequest,
+    TrailingStopOrderRequest,
 )
 
 from trading_agent.config import Config
@@ -267,6 +268,25 @@ class AlpacaClient:
             "feed": OptionsFeed.INDICATIVE.value,
         }
 
+    @staticmethod
+    def _normalize_submitted_limit_order(order: Any) -> dict[str, Any]:
+        return {
+            "id": str(order.id),
+            "symbol": order.symbol,
+            "side": order.side.value,
+            "qty": str(order.qty) if order.qty else None,
+            "status": order.status.value,
+            "type": order.type.value,
+            "limit_price": str(order.limit_price) if getattr(order, "limit_price", None) else None,
+            "time_in_force": getattr(order.time_in_force, "value", str(order.time_in_force)),
+            "position_intent": getattr(
+                getattr(order, "position_intent", None),
+                "value",
+                str(getattr(order, "position_intent", "")),
+            )
+            or None,
+        }
+
     def build_covered_call_order_request(self, plan: dict[str, Any]) -> LimitOrderRequest:
         candidate = plan.get("candidate") or {}
         contract_symbol = candidate.get("symbol")
@@ -289,6 +309,28 @@ class AlpacaClient:
             position_intent=PositionIntent.SELL_TO_OPEN,
         )
 
+    def build_long_call_order_request(self, plan: dict[str, Any]) -> LimitOrderRequest:
+        candidate = plan.get("candidate") or {}
+        contract_symbol = candidate.get("symbol")
+        contract_count = int(plan.get("contract_count", 0))
+        limit_price = candidate.get("limit_price") or candidate.get("ask_price")
+
+        if not contract_symbol:
+            raise ValueError("Long-call plan is missing a candidate option symbol")
+        if contract_count <= 0:
+            raise ValueError("Long-call plan must include at least one contract")
+        if limit_price is None:
+            raise ValueError("Long-call plan is missing a limit price")
+
+        return LimitOrderRequest(
+            symbol=contract_symbol,
+            qty=contract_count,
+            side=OrderSide.BUY,
+            time_in_force=TimeInForce.DAY,
+            limit_price=float(limit_price),
+            position_intent=PositionIntent.BUY_TO_OPEN,
+        )
+
     def submit_covered_call_order(self, plan: dict[str, Any]) -> dict[str, Any]:
         request = self.build_covered_call_order_request(plan)
         order = self.trading.submit_order(request)
@@ -298,22 +340,19 @@ class AlpacaClient:
             request.qty,
             order.id,
         )
-        return {
-            "id": str(order.id),
-            "symbol": order.symbol,
-            "side": order.side.value,
-            "qty": str(order.qty) if order.qty else None,
-            "status": order.status.value,
-            "type": order.type.value,
-            "limit_price": str(order.limit_price) if getattr(order, "limit_price", None) else None,
-            "time_in_force": getattr(order.time_in_force, "value", str(order.time_in_force)),
-            "position_intent": getattr(
-                getattr(order, "position_intent", None),
-                "value",
-                str(getattr(order, "position_intent", "")),
-            )
-            or None,
-        }
+        return self._normalize_submitted_limit_order(order)
+
+    def submit_long_call_order(self, plan: dict[str, Any]) -> dict[str, Any]:
+        request = self.build_long_call_order_request(plan)
+        order = self.trading.submit_order(request)
+        logger.info(
+            "Long-call order submitted: %s x%s @ %s | order_id=%s",
+            request.symbol,
+            request.qty,
+            request.limit_price,
+            order.id,
+        )
+        return self._normalize_submitted_limit_order(order)
 
     def submit_market_order(
         self,
@@ -348,6 +387,50 @@ class AlpacaClient:
             "side": order.side.value,
             "qty": str(order.qty) if order.qty else None,
             "notional": str(order.notional) if order.notional else None,
+            "status": order.status.value,
+            "type": order.type.value,
+        }
+
+    def submit_trailing_stop(
+        self,
+        symbol: str,
+        qty: float,
+        trail_percent: float,
+        time_in_force: str = "gtc",
+    ) -> dict:
+        """Attach a server-side trailing-stop SELL order to an existing long position.
+
+        `trail_percent` is a fraction (0.07 = 7%). Alpaca ratchets the stop
+        price up as the underlying rises, then triggers a market sell when the
+        underlying falls by `trail_percent` from the high-water mark. The
+        broker manages it entirely; we don't need a polling cron.
+
+        Use `time_in_force="gtc"` by default so the stop survives across
+        market sessions. Alpaca converts GTC to Day for market-closed periods
+        and restores GTC at next open.
+        """
+        tif = TimeInForce.DAY if time_in_force == "day" else TimeInForce.GTC
+        request = TrailingStopOrderRequest(
+            symbol=symbol,
+            qty=qty,
+            side=OrderSide.SELL,
+            time_in_force=tif,
+            trail_percent=round(trail_percent * 100, 4),  # Alpaca expects the percent value (e.g. 7.0 for 7%)
+        )
+        order = self.trading.submit_order(request)
+        logger.info(
+            "Trailing stop attached: %s qty=%s trail=%.2f%% | order_id=%s",
+            symbol,
+            qty,
+            trail_percent * 100,
+            order.id,
+        )
+        return {
+            "id": str(order.id),
+            "symbol": order.symbol,
+            "side": order.side.value,
+            "qty": str(order.qty) if order.qty else None,
+            "trail_percent": str(order.trail_percent) if order.trail_percent is not None else None,
             "status": order.status.value,
             "type": order.type.value,
         }

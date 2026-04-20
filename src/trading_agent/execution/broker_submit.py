@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from trading_agent.covered_calls import submit_live_covered_call_for_symbol
+from trading_agent.options_execution import submit_live_long_call_for_signal
 
 
 
@@ -73,3 +74,18 @@ def submit_covered_call_signal(*, alpaca_client: Any, signal: dict[str, Any], po
         positions=positions,
         market_regime=None,
     )
+
+
+
+def submit_option_signal(*, client: Any, signal: dict[str, Any], equity: float) -> dict[str, Any]:
+    trade_expression = signal.get("trade_expression") or {}
+    structure = str(trade_expression.get("structure") or "").lower()
+    if structure != "long_call":
+        return {
+            "status": "blocked",
+            "reason": (
+                f"unsupported option structure for execution: {structure or 'unknown'}; "
+                "only single-leg long_call is wired end-to-end"
+            ),
+        }
+    return submit_live_long_call_for_signal(alpaca_client=client, signal=signal, equity=equity)

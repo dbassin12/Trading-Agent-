@@ -251,3 +251,82 @@ def test_submit_covered_call_order_submits_limit_order_and_normalizes_response()
         "time_in_force": "day",
         "position_intent": "sell_to_open",
     }
+
+
+
+def test_build_long_call_order_request_builds_limit_buy_to_open_order():
+    client = AlpacaClient.__new__(AlpacaClient)
+    client.config = make_config()
+
+    request = client.build_long_call_order_request(
+        {
+            "symbol": "NVDA",
+            "status": "planned",
+            "contract_count": 2,
+            "candidate": {
+                "symbol": "NVDA260515C00125000",
+                "limit_price": 2.5,
+            },
+        }
+    )
+
+    assert isinstance(request, LimitOrderRequest)
+    assert request.symbol == "NVDA260515C00125000"
+    assert request.qty == 2
+    assert request.side == OrderSide.BUY
+    assert request.time_in_force == TimeInForce.DAY
+    assert request.position_intent == PositionIntent.BUY_TO_OPEN
+    assert request.limit_price == 2.5
+
+
+
+def test_submit_long_call_order_submits_limit_order_and_normalizes_response():
+    client = AlpacaClient.__new__(AlpacaClient)
+    client.config = make_config()
+
+    submitted_requests = []
+    order = SimpleNamespace(
+        id="order-999",
+        symbol="NVDA260515C00125000",
+        side=OrderSide.BUY,
+        qty="2",
+        notional=None,
+        status=SimpleNamespace(value="accepted"),
+        type=SimpleNamespace(value="limit"),
+        limit_price="2.5",
+        time_in_force=SimpleNamespace(value="day"),
+        position_intent=SimpleNamespace(value="buy_to_open"),
+    )
+
+    class FakeTradingClient:
+        def submit_order(self, request):
+            submitted_requests.append(request)
+            return order
+
+    client.trading = FakeTradingClient()
+
+    result = client.submit_long_call_order(
+        {
+            "symbol": "NVDA",
+            "status": "planned",
+            "contract_count": 2,
+            "candidate": {
+                "symbol": "NVDA260515C00125000",
+                "limit_price": 2.5,
+            },
+        }
+    )
+
+    assert len(submitted_requests) == 1
+    assert isinstance(submitted_requests[0], LimitOrderRequest)
+    assert result == {
+        "id": "order-999",
+        "symbol": "NVDA260515C00125000",
+        "side": "buy",
+        "qty": "2",
+        "status": "accepted",
+        "type": "limit",
+        "limit_price": "2.5",
+        "time_in_force": "day",
+        "position_intent": "buy_to_open",
+    }

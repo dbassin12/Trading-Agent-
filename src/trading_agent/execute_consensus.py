@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -8,10 +9,13 @@ from typing import Any
 from trading_agent.alpaca_client import AlpacaClient
 from trading_agent.config import load_config
 from trading_agent.db import TradeDB
+from trading_agent.decision_journal import write_decision_entry
+from trading_agent.deployment_buckets import theme_bucket_for_symbol
 from trading_agent.execution.broker_submit import (
     resolve_order_notional,
     resolve_sell_qty as _resolve_sell_qty,
     submit_covered_call_signal,
+    submit_option_signal,
     submit_signal_order,
 )
 from trading_agent.execution.guards import (
@@ -32,8 +36,15 @@ from trading_agent.execution.signal_consumer import (
     load_signal_payload,
     resolve_signal_path,
 )
+from trading_agent.experiment import is_swing_experiment_mode
 from trading_agent.notifier import format_trade_alert, notify
 from trading_agent.policy import StrategyPolicy, build_policy_context
+from trading_agent.policy_constants import (
+    TRAILING_STOP_CONFIDENCE_TIGHTEN_AT,
+    TRAILING_STOP_PCT_DEFAULT,
+    TRAILING_STOP_PCT_TIGHT,
+    TRAILING_STOP_PCT_WIDE,
+)
 from trading_agent.risk import pre_trade_check, post_cycle_check
 from trading_agent.scorekeeper import Scorekeeper
 
@@ -43,6 +54,73 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+_WIDE_TRAIL_BUCKETS = frozenset({"bonds", "gold"})
+
+
+def _trail_pct_for_signal(payload: dict[str, Any]) -> float:
+    """Pick the trailing-stop width for a BUY fill from the normal debate path.
+
+    Mirrors `force_deploy._trail_pct_for` so both deployment paths use the
+    same widths. Wide for low-vol deployment assets, tight for high-conviction
+    picks, default otherwise.
+    """
+    symbol = str(payload.get("symbol") or "").upper()
+    bucket = str(payload.get("deployment_bucket") or theme_bucket_for_symbol(symbol) or "")
+    if bucket in _WIDE_TRAIL_BUCKETS:
+        return TRAILING_STOP_PCT_WIDE
+    confidence = float(payload.get("confidence") or 0.0)
+    if confidence >= TRAILING_STOP_CONFIDENCE_TIGHTEN_AT:
+        return TRAILING_STOP_PCT_TIGHT
+    return TRAILING_STOP_PCT_DEFAULT
+
+
+def _attach_trailing_stop_after_buy(
+    *,
+    client: Any,
+    payload: dict[str, Any],
+    order: dict[str, Any],
+) -> dict[str, Any]:
+    """Best-effort trailing-stop attachment after a successful BUY.
+
+    Never raises. The buy already happened; failing to attach a stop must not
+    surface as an execution error. Defers when the broker response doesn't
+    carry filled qty yet (typical for fractional notional buys at submit time).
+    """
+    trail_pct = _trail_pct_for_signal(payload)
+    filled_qty = order.get("qty") or order.get("filled_qty")
+    if not filled_qty:
+        logger.info(
+            "Trailing stop deferred for %s: filled qty unknown at submit time",
+            payload.get("symbol"),
+        )
+        return {
+            "attached": False,
+            "deferred_reason": "no_filled_qty_yet",
+            "trail_pct": trail_pct,
+        }
+    try:
+        trailing_stop = client.submit_trailing_stop(
+            symbol=payload["symbol"],
+            qty=float(filled_qty),
+            trail_percent=trail_pct,
+        )
+        return {
+            "attached": True,
+            "trail_pct": trail_pct,
+            "trailing_stop": trailing_stop,
+        }
+    except Exception as exc:
+        logger.exception(
+            "Failed to attach trailing stop for %s after buy fill: %s",
+            payload.get("symbol"),
+            exc,
+        )
+        return {
+            "attached": False,
+            "trail_pct": trail_pct,
+            "error": str(exc),
+        }
 
 
 def _log_refusal_to_scorekeeper(signal_id: str | None, refusal_code: str | None) -> None:
@@ -128,16 +206,24 @@ def execute_consensus_trade(
     db = TradeDB(config.db_path)
 
     try:
-        market_guard = ensure_market_open(client, payload)
-        if market_guard is not None:
-            logger.info(market_guard["reason"])
-            return _refuse_execution(
-                payload,
-                status=market_guard["status"],
-                reason=market_guard["reason"],
-                code=market_guard["refusal_code"],
-                artifact_root=artifact_root,
+        allow_market_closed = os.environ.get("TRADING_ALLOW_MARKET_CLOSED", "").strip().lower() in ("1", "true", "yes")
+        if allow_market_closed:
+            logger.warning(
+                "TRADING_ALLOW_MARKET_CLOSED=1 — bypassing market-hours guard. "
+                "Orders submitted after hours are queued by Alpaca for next open. "
+                "This should never be set in live trading."
             )
+        else:
+            market_guard = ensure_market_open(client, payload)
+            if market_guard is not None:
+                logger.info(market_guard["reason"])
+                return _refuse_execution(
+                    payload,
+                    status=market_guard["status"],
+                    reason=market_guard["reason"],
+                    code=market_guard["refusal_code"],
+                    artifact_root=artifact_root,
+                )
 
         account = client.get_account()
         equity = account["equity"]
@@ -181,6 +267,8 @@ def execute_consensus_trade(
 
         symbol = payload["symbol"]
         action = payload["action"]
+        trade_expression = payload.get("trade_expression") or {}
+        option_expression = str(trade_expression.get("asset_class") or "").lower() == "option"
 
         if action == "covered_call":
             cc_result = submit_covered_call_signal(alpaca_client=client, signal=payload, positions=positions)
@@ -220,6 +308,154 @@ def execute_consensus_trade(
                 "symbol": symbol,
                 "side": "covered_call",
                 "covered_call": cc_result,
+            }
+
+        if option_expression:
+            if not config.is_paper:
+                reason = "option execution is limited to paper accounts; refusing non-paper order submission"
+                logger.warning(reason)
+                db.log_risk_event("trade_blocked", reason, "option_live_blocked")
+                notify(f"Options trade blocked: {reason}", config)
+                return _refuse_execution(
+                    payload,
+                    status="blocked",
+                    reason=reason,
+                    code="options_paper_only",
+                    artifact_root=artifact_root,
+                    extras={"trade_expression": trade_expression},
+                )
+            if not is_swing_experiment_mode():
+                reason = "option execution is only enabled in swing experiment mode"
+                logger.warning(reason)
+                db.log_risk_event("trade_blocked", reason, "option_experiment_blocked")
+                notify(f"Options trade blocked: {reason}", config)
+                return _refuse_execution(
+                    payload,
+                    status="blocked",
+                    reason=reason,
+                    code="options_experiment_only",
+                    artifact_root=artifact_root,
+                    extras={"trade_expression": trade_expression},
+                )
+            if action != "buy":
+                reason = f"unsupported option action for execution: {action}; only buy-to-open long calls are supported"
+                logger.warning(reason)
+                db.log_risk_event("trade_blocked", reason, "option_action_blocked")
+                notify(f"Options trade blocked: {reason}", config)
+                return _refuse_execution(
+                    payload,
+                    status="blocked",
+                    reason=reason,
+                    code="unsupported_option_action",
+                    artifact_root=artifact_root,
+                    extras={"trade_expression": trade_expression},
+                )
+
+            policy_decision = strategy_policy.allow_defined_risk_option_buy(symbol, trade_expression)
+            policy_guard = ensure_policy_allows_action(policy_decision, payload)
+            if policy_guard is not None:
+                msg = f"Trade blocked by strategy policy: {policy_decision.reason}"
+                logger.warning(msg)
+                db.log_risk_event("trade_blocked", policy_decision.reason, "policy_rejected")
+                notify(msg, config)
+                return _refuse_execution(
+                    payload,
+                    status=policy_guard["status"],
+                    reason=policy_guard["reason"],
+                    code=policy_guard["refusal_code"],
+                    artifact_root=artifact_root,
+                    extras={"policy": policy_guard["policy"]},
+                )
+
+            option_budget = resolve_order_notional(payload, equity)
+            pre_check = pre_trade_check(
+                order_value=option_budget,
+                equity=equity,
+                cash=cash,
+                day_trade_count=account["daytrade_count"],
+                config=config,
+            )
+            buy_risk_guard = ensure_buy_risk_allowed(pre_check, payload, policy_decision)
+            if buy_risk_guard is not None:
+                msg = f"Trade blocked by risk check: {pre_check.reason}"
+                logger.warning(msg)
+                db.log_risk_event("trade_blocked", pre_check.reason, "order_rejected")
+                notify(msg, config)
+                return _refuse_execution(
+                    payload,
+                    status=buy_risk_guard["status"],
+                    reason=buy_risk_guard["reason"],
+                    code=buy_risk_guard["refusal_code"],
+                    artifact_root=artifact_root,
+                    extras={"policy": buy_risk_guard["policy"]},
+                )
+
+            option_result = submit_option_signal(client=client, signal=payload, equity=equity)
+            if option_result.get("status") != "submitted":
+                reason = option_result.get("reason", "option submission blocked")
+                logger.warning("Options submission blocked: %s", reason)
+                db.log_risk_event("trade_blocked", reason, "option_order_rejected")
+                notify(f"Options trade blocked: {reason}", config)
+                return _refuse_execution(
+                    payload,
+                    status="blocked",
+                    reason=reason,
+                    code="options_execution_blocked",
+                    artifact_root=artifact_root,
+                    extras={"policy": policy_decision.to_dict(), "options": option_result},
+                )
+
+            order = option_result.get("order") or {}
+            plan = option_result.get("plan") or {}
+            candidate = plan.get("candidate") or {}
+            order_id = str(order.get("id") or order.get("order_id") or "option_order_submitted")
+            reasoning = (
+                f"{payload['risk_summary']} | long_call {candidate.get('symbol')} x{plan.get('contract_count')} "
+                f"limit {candidate.get('limit_price')}"
+            )
+            db.log_trade(
+                symbol=str(candidate.get("symbol") or symbol),
+                side="buy_to_open",
+                qty=order.get("qty"),
+                notional=str(plan.get("estimated_total_debit")) if plan.get("estimated_total_debit") is not None else None,
+                price=order.get("limit_price"),
+                order_id=order_id,
+                strategy="debate_consensus_options",
+                reasoning=reasoning,
+                status=order.get("status", "submitted"),
+                signal_id=payload.get("signal_id"),
+            )
+            option_alert = (
+                f"{'[PAPER]' if config.is_paper else '[LIVE]'} BUY_TO_OPEN {order.get('qty')} contract(s) {candidate.get('symbol')} "
+                f"for {symbol} @ limit ${candidate.get('limit_price')}\n"
+                f"Reason: {payload['risk_summary']}\n"
+                f"Budget: ${plan.get('max_debit')} | Est. debit: ${plan.get('estimated_total_debit')} | "
+                f"Portfolio: ${equity:.2f} equity | {len(positions)} positions"
+            )
+            notify(option_alert, config)
+            mark_signal_executed(resolved_signal_path, payload, status="submitted")
+            execution_result = build_execution_result(
+                payload,
+                executable=True,
+                block_reason=None,
+                order_submitted=True,
+                broker_order_id=order_id,
+                position_snapshot_summary=position_summary,
+                notes=[order.get("status", "submitted"), "option_long_call_submitted"],
+            )
+            record_execution_result(execution_result, artifact_root=artifact_root)
+            logger.info("Option signal order %s submitted: %s", order_id, order.get("status"))
+            return {
+                "status": "submitted",
+                "order_id": order_id,
+                "signal_id": payload.get("signal_id"),
+                "mode": payload.get("decision_window"),
+                "symbol": symbol,
+                "side": "buy_to_open",
+                "qty": float(order["qty"]) if order.get("qty") is not None else None,
+                "notional": float(plan["estimated_total_debit"]) if plan.get("estimated_total_debit") is not None else None,
+                "policy": policy_decision.to_dict(),
+                "options": option_result,
             }
 
         if action == "buy":
@@ -291,6 +527,12 @@ def execute_consensus_trade(
 
         logger.info("Executing signal trade: %s %s %s", action, order_description, symbol)
 
+        trailing_stop_outcome: dict[str, Any] | None = None
+        if action == "buy":
+            trailing_stop_outcome = _attach_trailing_stop_after_buy(
+                client=client, payload=payload, order=order
+            )
+
         db.log_trade(
             symbol=symbol,
             side=action,
@@ -325,6 +567,11 @@ def execute_consensus_trade(
             notes=[order.get("status", "submitted")],
         )
         record_execution_result(execution_result, artifact_root=artifact_root)
+        # Decision journal: record why this trade was taken so the Sunday
+        # weekly_synthesis cron can mine patterns. Failure here never blocks
+        # the submit path — journaling is advisory, not transactional.
+        # Honor artifact_root so test runs don't leak into real data/decisions/.
+        write_decision_entry(payload=payload, order=order, project_root=artifact_root)
         result = {
             "status": "submitted",
             "order_id": order["id"],
@@ -336,6 +583,8 @@ def execute_consensus_trade(
             "notional": float(order["notional"]) if order.get("notional") is not None else None,
             "policy": policy_decision.to_dict(),
         }
+        if trailing_stop_outcome is not None:
+            result["trailing_stop"] = trailing_stop_outcome
         logger.info("Signal order %s submitted: %s", order["id"], order["status"])
         return result
     finally:

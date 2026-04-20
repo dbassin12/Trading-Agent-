@@ -2,6 +2,41 @@
 
 _Last updated: 2026-04-15 EDT_
 
+---
+
+## ✅ Resolution status (2026-04-15)
+
+**The architectural problem described below has been addressed in code.** This
+document is preserved as the original problem framing — the work referenced
+here is now built and waiting for shadow rollout.
+
+**What was built:** Option B from the recommended approaches section — a
+pure-Python walk over alternatives that Scout/Sage already return. Zero extra
+LLM cost, deterministic, gated behind a feature flag.
+
+**Where it lives:**
+- Phase 0 commit: `c63c81a` — defensive JSON parser swap (precondition)
+- Phase 1 commit: `b1cc755` — full cascade implementation
+- Branch: `ladder-cascade-phase-0` (not yet merged to `main`)
+- Active doc: [HANDOFF_LADDER_CASCADE.md](HANDOFF_LADDER_CASCADE.md) — full
+  rollout protocol, what was changed, what's next
+
+**Behavior in production:** unchanged until `LADDER_CASCADE=shadow` (or `1`)
+is set in `.env`. The feature is **gated**, not live.
+
+**What's deferred:**
+- Option A — second-pass Sage call when cascade exhausts. Tracked as a
+  follow-up upgrade if Phase 2 paper observation shows cascade alone is
+  insufficient.
+- Option C — full allocator rewrite. Tracked as the long-term clean
+  architecture; depends on multi-position signal schema arriving first.
+
+The problem statement, recommended architecture, and concrete examples below
+remain accurate as **why** the cascade was built. They are no longer a
+specification of what to build — they are the historical context.
+
+---
+
 ## Problem statement
 
 Trading-Agent is currently **too single-candidate oriented**.

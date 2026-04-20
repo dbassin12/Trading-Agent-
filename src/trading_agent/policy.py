@@ -7,9 +7,15 @@ from pathlib import Path
 from typing import Any
 
 from trading_agent.deployment_buckets import (
-    THEME_CONCENTRATION_LIMIT_PCT,
     long_position_theme_exposure,
     theme_bucket_for_symbol,
+)
+from trading_agent.policy_constants import (
+    BASELINE_MIN_CASH_RESERVE_PCT,
+    CASH_RESERVE_ADJUSTMENTS_BY_REGIME,
+    DEFAULT_TARGET_INVESTED_FLOOR_PCT,
+    TARGET_INVESTED_FLOOR_BY_REGIME,
+    THEME_CONCENTRATION_LIMIT_PCT,
 )
 
 
@@ -54,16 +60,16 @@ class CapitalDeploymentAssessment:
 @dataclass(frozen=True)
 class CapitalDeploymentPolicy:
     market_regime: dict[str, Any] | None = None
-    baseline_min_cash_reserve_pct: float = 0.25
+    baseline_min_cash_reserve_pct: float = BASELINE_MIN_CASH_RESERVE_PCT
     cash_reserve_adjustments_by_regime: dict[str, float] = field(
-        default_factory=lambda: {"risk_on": -0.05, "trend": -0.05}
+        default_factory=lambda: dict(CASH_RESERVE_ADJUSTMENTS_BY_REGIME)
     )
-    default_target_invested_floor_pct: float = 0.75
-    risk_on_target_invested_floor_pct: float = 0.80
-    trend_target_invested_floor_pct: float = 0.75
-    risk_off_target_invested_floor_pct: float = 0.65
-    unknown_target_invested_floor_pct: float = 0.70
-    chop_target_invested_floor_pct: float = 0.65
+    default_target_invested_floor_pct: float = DEFAULT_TARGET_INVESTED_FLOOR_PCT
+    risk_on_target_invested_floor_pct: float = TARGET_INVESTED_FLOOR_BY_REGIME["risk_on"]
+    trend_target_invested_floor_pct: float = TARGET_INVESTED_FLOOR_BY_REGIME["trend"]
+    risk_off_target_invested_floor_pct: float = TARGET_INVESTED_FLOOR_BY_REGIME["risk_off"]
+    unknown_target_invested_floor_pct: float = TARGET_INVESTED_FLOOR_BY_REGIME["unknown"]
+    chop_target_invested_floor_pct: float = TARGET_INVESTED_FLOOR_BY_REGIME["chop"]
 
     def evaluate(
         self,

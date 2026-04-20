@@ -189,6 +189,7 @@ def build_signal_artifact(
     portfolio_context: dict[str, Any] | None = None,
     reasoning_refs: list[str] | None = None,
     valuation_summary: str | None = None,
+    trade_expression: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     action = decision.side or decision.action
     generated_at = signal_metadata["decided_at"]
@@ -202,6 +203,18 @@ def build_signal_artifact(
         ]
     )
     duplicate_guard_hash = hashlib.sha256(duplicate_guard_source.encode("utf-8")).hexdigest()
+    expression_asset_class = str((trade_expression or {}).get("asset_class") or "").lower()
+    options_expression = expression_asset_class == "option"
+    option_execution_supported = bool((trade_expression or {}).get("execution_supported"))
+    approved_for_execution = decision.action == "trade" and (
+        not options_expression or option_execution_supported
+    )
+    risk_summary = decision.reason
+    if options_expression and not option_execution_supported:
+        risk_summary = (
+            f"{decision.reason} | Options expression is research-only for now: "
+            f"{trade_expression.get('execution_blocker', 'execution not supported')}"
+        )
     return {
         "signal_id": signal_metadata["signal_id"],
         "generated_at": generated_at,
@@ -210,16 +223,17 @@ def build_signal_artifact(
         "environment": environment,
         "symbol": decision.symbol,
         "action": action,
-        "thesis_type": "unknown",
+        "thesis_type": "options_defined_risk_swing" if options_expression else "unknown",
         "confidence": round((decision.gpt_confidence + decision.claude_confidence) / 2, 4),
         "position_sizing": {"size_multiplier": decision.size_multiplier},
         "max_entry_price": None,
         "valuation_summary": valuation_summary or "unavailable",
-        "risk_summary": decision.reason,
-        "execution_status": "pending",
-        "approved_for_execution": decision.action == "trade",
+        "risk_summary": risk_summary,
+        "execution_status": "pending" if approved_for_execution else "research_only",
+        "approved_for_execution": approved_for_execution,
         "reasoning_refs": reasoning_refs or [],
         "portfolio_context": portfolio_context or {},
+        "trade_expression": trade_expression,
         "duplicate_guard_hash": duplicate_guard_hash,
     }
 
@@ -237,6 +251,21 @@ def _resolve_signal_valuation_summary(decision: ConsensusDecision, market_snapsh
         summary = summarize_valuation(fundamentals)
         if summary:
             return summary
+    return None
+
+
+def _resolve_signal_trade_expression(decision: ConsensusDecision, market_snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
+    symbol = str(decision.symbol or "").upper().strip()
+    if not symbol or not isinstance(market_snapshot, dict):
+        return None
+
+    market_research = market_snapshot.get("market_research") or {}
+    for candidate in market_research.get("candidates", []) or []:
+        if str(candidate.get("symbol") or "").upper() != symbol:
+            continue
+        trade_expression = candidate.get("trade_expression")
+        if isinstance(trade_expression, dict) and trade_expression:
+            return trade_expression
     return None
 
 
@@ -443,6 +472,7 @@ def run_consensus(
         portfolio_context=capital_deployment,
         reasoning_refs=[str(gpt_path), str(claude_path), str(rebuttal_path)],
         valuation_summary=_resolve_signal_valuation_summary(decision, market_snapshot),
+        trade_expression=_resolve_signal_trade_expression(decision, market_snapshot),
     )
     write_artifact("signal", signal_artifact)
     if output_path is not None:

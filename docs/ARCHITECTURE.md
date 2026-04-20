@@ -1,5 +1,10 @@
 # Trading Agent Architecture
 
+> **Visual companion: [pipeline.html](pipeline.html)** — single-page atlas with
+> the full pipeline diagram, layer breakdown, cascade state diagram, and cron
+> timeline. This markdown doc is the textual source of truth; the HTML atlas
+> is the at-a-glance view.
+
 ## What Is This?
 
 An autonomous trading bot that uses two AI models to debate whether to buy, sell, or hold stocks. A third AI (Hermes) watches the debate history over time and coaches the debaters to get better. All real trades happen on Alpaca Markets (paper trading — fake money, real market data).
@@ -35,6 +40,7 @@ Boring, deterministic code. No AI, no ML, no decision trees. Just if/else and ar
 - Any confidence < 0.4 → **HOLD**
 - They disagree and Scout held firm → **HOLD**
 - Kill switch active → **BLOCKED**
+- At any HOLD-return site, if `LADDER_CASCADE` is enabled and the debate emitted `ranked_alternatives`, sizing walks the candidate ladder for a viable next-best deployment before settling on hold (`sizing.py::_walk_ladder`). Off in production until the env var is set.
 
 **Risk checks** (`risk.py`):
 - Position size limit: no single trade > 10% of portfolio
@@ -138,6 +144,7 @@ Trading-Agent-/
 │   ├── scorekeeper.py             # Debate logger + Hermes interface
 │   ├── learnings.py               # Hermes coaching file reader
 │   ├── debate_helpers.py          # CLI bridge for run_debate.sh
+│   ├── sizing.py                  # Position sizing + ladder cascade engine
 │   └── hermes_guard.py            # Coaching kill-switch (pure Python)
 ├── scripts/
 │   ├── run_debate.sh              # 8-stage debate pipeline

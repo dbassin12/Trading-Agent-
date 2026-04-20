@@ -1,6 +1,6 @@
 # Trading-Agent Journey Log
 
-_Last updated: 2026-04-14 11:01 EDT_
+_Last updated: 2026-04-15 EDT (Phase 0 + Phase 1 of Ladder Cascade shipped)_
 
 This file logs the actual journey of turning Trading-Agent from a promising repo into a working paper-trading multi-stage agent system.
 
@@ -457,3 +457,212 @@ The real story is:
 That is the actual journey.
 
 And that shift — from **trade picker** to **portfolio manager** — is the real beginning of version 2.
+
+---
+
+## 18. The Single-Candidate Collapse, Named
+
+After the portfolio-aware shift in section 11, a quieter but equally
+important problem became visible:
+
+**The system knew about many symbols, but the decision pipeline still
+collapsed to one.**
+
+Concretely:
+- `market_research.py` scanned ~30 symbols and ranked a candidate board
+- the debate prompts named one primary pick (Scout's #1)
+- consensus operated on that single symbol
+- if the primary's conviction was weak, the system defaulted to **hold cash**
+
+That meant the bot could see TLT, GLD, NVDA, MSFT all sitting on the board,
+reject META for slightly weak conviction, and still hold 78–83% cash against
+a 30% reserve target. **Healthy caution had become chronic underdeployment.**
+
+This wasn't a bug in any single function. It was a *funnel shape*. The
+research layer fanned out, the decision layer collapsed, and there was no
+ladder between the two.
+
+We documented this in
+[OPUS_HANDOFF_SINGLE_CANDIDATE_ARCHITECTURE.md](OPUS_HANDOFF_SINGLE_CANDIDATE_ARCHITECTURE.md)
+and started designing a fix.
+
+---
+
+## 19. Choosing Option B Over A and C
+
+Three approaches were on the table:
+
+- **Option A**: a second-pass Sage call when the primary is rejected. More
+  reasoning, more LLM cost, more latency.
+- **Option B**: a pure-Python walk over alternatives Scout/Sage already return.
+  Zero extra LLM cost, deterministic, easy to roll back.
+- **Option C**: full allocator rewrite. Cleanest architecture, biggest blast
+  radius.
+
+We chose **Option B**. The reasoning:
+
+- The primary failure mode was structural, not reasoning quality. The models
+  often *had* good alternatives in mind — the pipeline just didn't ask for
+  them.
+- Option B can ship behind a flag and roll back with one env var change.
+- Option A and C remained available as future upgrades if Option B proved
+  insufficient.
+
+This was a good moment for a deliberate "second-best is sometimes the right
+answer." Option A would have been more sophisticated; Option B was more
+shippable.
+
+---
+
+## 20. Phase 0 — The Defensive Plumbing First
+
+Before adding any cascade behavior, one piece of infrastructure had to change:
+the JSON extractor in `scripts/run_debate.sh::extract_json` used a brittle
+regex —
+
+```
+\{[^{}]*"action"[^{}]*"confidence"[^{}]*\}
+```
+
+— which by definition cannot match JSON containing nested objects or arrays.
+The moment we added `ranked_alternatives: [...]` to the prompt schema, the
+regex would silently fall through to a synthetic hold payload. Phase 0 fixed
+this **before** Phase 1 changed any behavior.
+
+The fix mirrored the existing `_openclaw_extract.py` pattern: scan every `{`
+position, attempt `json.JSONDecoder.raw_decode`, return the first object whose
+top-level keys contain `action` and `confidence`. New module
+[scripts/_extract_json.py](scripts/_extract_json.py), 15 new tests in
+[tests/test_extract_json.py](tests/test_extract_json.py), zero behavior change
+on existing prompts.
+
+This was committed as `c63c81a`.
+
+The lesson: **isolate the highest-risk mechanical change from the behavioral
+change.** If Phase 0 had silently regressed something, it would show up before
+we stacked prompt changes on top.
+
+---
+
+## 21. Phase 1 — The Cascade Itself
+
+Phase 1 had four moving parts that all had to land together:
+
+### 21.1 Prompts
+Scout, Sage, and Rebuttal all extended to require `ranked_alternatives` in
+their final JSON. Each entry: symbol, action, confidence, deployment_bucket,
+reason. Models were nudged (not forced) to prefer a *different* deployment
+bucket than the primary — so a weak META pick ladders to TLT/GLD rather than
+another mega-cap.
+
+### 21.2 Consensus plumbing
+`DebatePosition.alternatives` carries each model's alternatives.
+`_merge_alternatives` does sage-first dedup across all three positions
+(Claude's contrarian voice wins on duplicate symbols). The merged ladder is
+threaded through `build_consensus` into `decide_size`.
+
+### 21.3 Cascade engine in `sizing.py`
+Two new pure functions:
+- `_walk_ladder` iterates `candidate_ladder[:5]`, applies a 0.05
+  bucket-diversity penalty, returns `(CascadeHit | None, trace)`.
+- `_try_cascade` is the gate: checks env var, deploy bias, ladder presence
+  before delegating to `_walk_ladder`.
+
+Wired at three hold-return sites in `decide_size`:
+1. Low confidence (either side below 0.4)
+2. Both agree but average too weak (between 0.4 and 0.5)
+3. Full disagreement after deployment override is ruled out
+
+Two intentionally-not-wired sites: "both agree to hold" and
+"gpt_converged to hold". Those are *genuine* holds, not collapses.
+
+### 21.4 Stricter thresholds for the ladder
+Cascade alternatives have to clear higher bars than the primary:
+- `LADDER_MIN_AVG = 0.55` (vs primary's `0.50`)
+- `LADDER_MIN_ACTIONABLE = 0.45` (vs primary's `0.40`)
+- 0.05 bucket-diversity penalty if alt shares primary's bucket
+
+Logic: if the system is reaching for the second-best pick, that pick should
+have to be *more* convincing than the primary did, not less. We don't want
+cascade to become a back door for low-conviction trades.
+
+This was committed as `b1cc755`.
+
+---
+
+## 22. Why We Shipped Behind a Flag
+
+The cascade is gated by `LADDER_CASCADE`:
+- unset (default) — off, behavior identical to pre-Phase-1
+- `shadow` — runs and logs `[shadow cascade]`, never changes outcomes
+- `1` — active, viable alternative becomes the trade symbol
+
+This wasn't about doubt — the 24 new tests cover every branch — it was about
+**operator trust**. The point of paper trading is to observe behavior before
+committing. The flag lets us:
+
+1. Land the code with zero behavior change in production
+2. Flip to `shadow` and watch what cascade *would have* picked across many
+   real debates
+3. Eyeball whether those picks look sane (are alternatives populating? do
+   the bucket choices make sense?)
+4. Only flip to `1` after the data justifies it
+
+Promotion criteria for `shadow → 1`:
+- ≥10 cascade fires observed
+- ≥70% of fires look reasonable on eyeball review
+- Zero new parse failures in debate logs
+
+This is the same operational rhythm we used for Phase 0: **change the code,
+prove it doesn't break anything, then change the behavior.**
+
+---
+
+## 23. Lessons From This Round
+
+A few things worth carrying forward:
+
+### Find the funnel, not just the bug
+The single-candidate collapse was visible in the cash% sitting at 78–83% for
+weeks. Nothing was *wrong* with the code on any given debate — the funnel
+shape produced underdeployment as an emergent property. Fixing it required
+adding a structural piece (the ladder), not patching a function.
+
+### Sequence the risk
+Splitting Phase 0 from Phase 1 was the correct call. A 596-line PR mixing
+JSON parser changes with cascade logic would have been hard to review and
+roll back. Two commits that each do one thing are easier to trust.
+
+### Default to a flag for operator-visible behavior
+`LADDER_CASCADE` adds maybe 20 lines of code (env check + branch). What it
+buys is the right to ship code without committing to behavior. For a paper
+trading system that David watches daily, that's a high-value tradeoff.
+
+### Tests are how you ship without fear
+24 new tests, each one pinning a specific branch of the cascade decision
+tree, made it possible to land 596 lines of changes without breaking any of
+the 264 pre-existing tests. **Test coverage isn't insurance — it's
+permission.**
+
+---
+
+## 24. Where the System Is Now
+
+After this round:
+
+- The single-candidate collapse — the longest-standing design weakness — has a
+  feature-flagged fix in code.
+- Phase 0 + Phase 1 are both committed on `ladder-cascade-phase-0`.
+- The cascade is **off in production** until `LADDER_CASCADE=shadow` is set in
+  `.env`. That's the next operational step.
+- After ~1 week of clean shadow data, flip to `LADDER_CASCADE=1` and start
+  Phase 2 monitoring. Expected signal: cash% drifts from 78–83% toward 70%
+  over ~2 weeks in paper.
+
+The architecture has finally caught up to the question David has been asking:
+**given the whole board, what's the next-best way to deploy capital while
+keeping ~30% cash?**
+
+That's not the same question as **what should we buy?**
+
+It's the question this project has been trying to answer all along.

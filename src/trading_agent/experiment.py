@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
-PASSIVE_BETA_SYMBOLS = frozenset({"SPY", "QQQ", "VTI", "DIA", "IWM"})
+from trading_agent.policy_constants import PASSIVE_BETA_SYMBOLS
+
 _NON_SINGLE_NAME_SYMBOLS = PASSIVE_BETA_SYMBOLS | frozenset(
     {
         "SMH",
@@ -19,16 +22,48 @@ _NON_SINGLE_NAME_SYMBOLS = PASSIVE_BETA_SYMBOLS | frozenset(
     }
 )
 _SLOW_SWING_EXPERIMENT_MODES = frozenset({"slow_swing", "slow-swing"})
-_SWING_EXPERIMENT_MODES = frozenset({"swing", "swing_trade", "swing-trade"}) | _SLOW_SWING_EXPERIMENT_MODES
+_ADVENTUROUS_EXPERIMENT_MODES = frozenset({"adventurous_swing", "adventurous-swing"})
+_SWING_EXPERIMENT_MODES = (
+    frozenset({"swing", "swing_trade", "swing-trade"})
+    | _SLOW_SWING_EXPERIMENT_MODES
+    | _ADVENTUROUS_EXPERIMENT_MODES
+)
 _EXPERIMENT_ENV_KEYS = ("EXPERIMENT_MODE", "TRADING_EXPERIMENT_MODE")
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_EXPERIMENT_KILL_SWITCH_PATH = _PROJECT_ROOT / "data" / "state" / "experiment_kill_switch.json"
+
+
+def _experiment_terminated() -> bool:
+    """Return True if a monthly assessment has failed and terminated the
+    experimental mode. The monthly synthesis writes this file on failure.
+
+    When active, adventurous_swing is forcibly downgraded to slow_swing and
+    all experimental candidate sources (congressional, CSP, etc.) shut down.
+    Normal slow_swing debates continue unaffected.
+    """
+    try:
+        if not _EXPERIMENT_KILL_SWITCH_PATH.exists():
+            return False
+        data = json.loads(_EXPERIMENT_KILL_SWITCH_PATH.read_text())
+        return bool(data.get("active"))
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def get_experiment_mode() -> str:
+    requested = ""
     for key in _EXPERIMENT_ENV_KEYS:
         value = os.getenv(key, "").strip().lower()
         if value:
-            return value
-    return "slow_swing"
+            requested = value
+            break
+    if not requested:
+        requested = "slow_swing"
+    # Termination clamp: adventurous → slow_swing when experiment killed.
+    if requested in _ADVENTUROUS_EXPERIMENT_MODES and _experiment_terminated():
+        return "slow_swing"
+    return requested
 
 
 def is_swing_experiment_mode() -> bool:
@@ -37,6 +72,15 @@ def is_swing_experiment_mode() -> bool:
 
 def is_slow_swing_mode() -> bool:
     return get_experiment_mode() in _SLOW_SWING_EXPERIMENT_MODES
+
+
+def is_adventurous_mode() -> bool:
+    """Adventurous mode enables experimental candidate sources (congressional
+    copy-trade, CSP wheel, tighter trailing stops). Automatically downgrades
+    to slow_swing via `get_experiment_mode` when the experiment kill switch
+    is active.
+    """
+    return get_experiment_mode() in _ADVENTUROUS_EXPERIMENT_MODES
 
 
 def allow_swing_defined_risk_options() -> bool:

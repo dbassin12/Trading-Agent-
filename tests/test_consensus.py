@@ -285,6 +285,62 @@ class TestSignalMetadata:
 
         assert artifact["valuation_summary"] == "wFV $780 | IRR 12.0% | tPE 27.0 | view rerating_candidate"
 
+    def test_build_signal_artifact_marks_unsupported_option_expressions_as_research_only(self):
+        decided_at = datetime(2026, 4, 13, 8, 45, tzinfo=timezone.utc)
+        decision = build_consensus(
+            _pos("buy", symbol="NVDA", confidence=0.8),
+            _pos("buy", symbol="NVDA", confidence=0.7),
+            _pos("buy", symbol="NVDA", confidence=0.8),
+        )
+        metadata = build_signal_metadata(mode="premarket", decided_at=decided_at, decision=decision)
+
+        artifact = build_signal_artifact(
+            decision=decision,
+            signal_metadata=metadata,
+            environment="paper",
+            valuation_summary="tPE 52.1x | rev +24% | EPS +29% | view growth_premium",
+            trade_expression={
+                "asset_class": "option",
+                "structure": "call_debit_spread",
+                "defined_risk": True,
+                "execution_supported": False,
+                "execution_blocker": "paper options execution currently supports only single-leg long calls; multi-leg call debit spreads remain blocked",
+            },
+        )
+
+        assert artifact["thesis_type"] == "options_defined_risk_swing"
+        assert artifact["trade_expression"]["structure"] == "call_debit_spread"
+        assert artifact["approved_for_execution"] is False
+        assert artifact["execution_status"] == "research_only"
+        assert "research-only" in artifact["risk_summary"].lower() or "execution is not wired" in artifact["risk_summary"].lower()
+
+    def test_build_signal_artifact_allows_supported_long_call_option_expressions(self):
+        decided_at = datetime(2026, 4, 13, 8, 45, tzinfo=timezone.utc)
+        decision = build_consensus(
+            _pos("buy", symbol="NVDA", confidence=0.8),
+            _pos("buy", symbol="NVDA", confidence=0.7),
+            _pos("buy", symbol="NVDA", confidence=0.8),
+        )
+        metadata = build_signal_metadata(mode="premarket", decided_at=decided_at, decision=decision)
+
+        artifact = build_signal_artifact(
+            decision=decision,
+            signal_metadata=metadata,
+            environment="paper",
+            valuation_summary="tPE 52.1x | rev +24% | EPS +29% | view growth_premium",
+            trade_expression={
+                "asset_class": "option",
+                "structure": "long_call",
+                "defined_risk": True,
+                "execution_supported": True,
+            },
+        )
+
+        assert artifact["thesis_type"] == "options_defined_risk_swing"
+        assert artifact["approved_for_execution"] is True
+        assert artifact["execution_status"] == "pending"
+        assert artifact["risk_summary"] == decision.reason
+
 
 class TestRankedAlternatives:
     """parse_analysis + _merge_alternatives + build_consensus threading.

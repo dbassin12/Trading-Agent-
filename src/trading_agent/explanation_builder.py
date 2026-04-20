@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import subprocess
 from datetime import datetime, timezone
+
+from trading_agent._claude_cli_env import clean_env_for_claude_cli
 from pathlib import Path
 from typing import Any
 
@@ -310,9 +312,12 @@ def _success_payload(packet: dict[str, Any], opus_dict: dict[str, Any]) -> dict[
 
 
 def _invoke_claude(prompt: str, timeout: int) -> subprocess.CompletedProcess[str]:
+    # Strip env vars that would force API-key auth instead of Claude Max OAuth.
+    # Matters when this module runs from inside a Claude Code session.
     return subprocess.run(
         ["claude", "-p", "--model", OPUS_MODEL, "--max-turns", "1", "--tools", ""],
         input=prompt,
+        env=clean_env_for_claude_cli(),
         capture_output=True,
         text=True,
         timeout=timeout,

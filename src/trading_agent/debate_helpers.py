@@ -17,6 +17,7 @@ from typing import Any
 
 from trading_agent.alpaca_client import AlpacaClient
 from trading_agent.config import load_config
+from trading_agent.experiment import is_slow_swing_mode, is_swing_experiment_mode
 from trading_agent.learnings import HERMES_DIR, export_track_record, get_brief_version
 from trading_agent.market_research import review_portfolio_holdings
 from trading_agent.policy import StrategyPolicy, build_policy_context
@@ -225,7 +226,7 @@ def build_market_research_prompt_context(
     if not market_research:
         return (
             "## Long Entry Strategy v1\n\n"
-            "No market research snapshot found. Do not invent a trade, but do not default to hold out of habit either — if another prompt section surfaces a specific, policy-compliant high-expected-return thesis, compare it against hold and passive beta before deciding."
+            "No market research snapshot found. Do not invent a trade, but do not default to hold out of habit either — if another prompt section surfaces a specific, policy-compliant high-expected-return thesis, compare it against holding cash and against the next-ranked ladder candidate before deciding. (Passive beta is not a valid hurdle — the bot is forbidden from buying it.)"
         )
 
     regime_label = "unknown"
@@ -250,6 +251,24 @@ def build_market_research_prompt_context(
     )
     if long_entry.get("summary"):
         lines.append(f"Strategy summary: {long_entry['summary']}")
+    if is_swing_experiment_mode():
+        if is_slow_swing_mode():
+            lines.append(
+                "Experiment mode: slow_swing. Focus on multi-day swing entries only; passive-beta fallback buys are disabled. Be more willing to deploy underutilized capital into strong single-name ideas, but HOLD / NO TRADE when the board lacks a clean edge."
+            )
+            lines.append(
+                "Treat the 30% cash reserve as tactical dry powder for fire sales and exceptional dislocations, not as a permanent target to optimize toward on every cycle."
+            )
+            lines.append(
+                "Prefer rerating candidates, pullback leaders, catalysts, relative strength, and other clean setups. Options are allowed only for explicit multi-day theses and never for same-day timing or intraday chasing."
+            )
+        else:
+            lines.append(
+                "Experiment mode: swing. Prefer real single-name swing trades only; passive-beta fallback buys are disabled. If no clean single-name setup is ready, return HOLD / NO TRADE."
+            )
+            lines.append(
+                "Defined-risk options are allowed in this experiment. When the asymmetric swing expression is better than common stock, prefer the option structure the board gives you rather than defaulting to shares."
+            )
 
     if not candidates:
         lines.extend(
@@ -263,7 +282,7 @@ def build_market_research_prompt_context(
                 "Portfolio is still underinvested, so do not stop at cash by default — explicitly evaluate policy-compliant higher-expected-return deployment ideas, including discounted blue chips with a concrete mispricing thesis, before choosing hold."
             )
         else:
-            lines.append("Hold is acceptable only if fresh evidence elsewhere still fails to produce a policy-compliant buy with better expected return than cash or passive beta.")
+            lines.append("Hold is acceptable only if fresh evidence elsewhere still fails to produce a policy-compliant buy with better expected return than cash AND than the next-ranked ladder candidate. (Passive beta is not a valid hurdle — the bot is forbidden from buying it.)")
         return "\n".join(lines)
 
     lines.extend(["", "Ranked candidate board:"])
@@ -291,16 +310,26 @@ def build_market_research_prompt_context(
             lines.append("  valuation/fundamentals: unavailable")
         if candidate.get("summary"):
             lines.append(f"  notes: {candidate['summary']}")
+        trade_expression = candidate.get("trade_expression") or {}
+        if trade_expression:
+            lines.append(f"  preferred expression: {trade_expression.get('summary', 'defined-risk options idea available')}")
+            blocker = trade_expression.get("execution_blocker")
+            if blocker:
+                lines.append(f"  execution note: {blocker}")
 
     lines.extend(
         [
             "",
             "Prefer long ideas from Tier 1/Tier 2 names when action is buy, but treat this board as a starting point rather than permission to stop searching.",
-            "If the portfolio is underinvested, target roughly a 30% cash reserve rather than tolerating large idle cash balances; compare the best ranked names against hold and passive beta.",
-            "When clean equity setups are weak, bonds and gold are acceptable deployment vehicles; do not default to SPY/QQQ unless they truly offer the best expected return.",
+            (
+                "In slow_swing mode, keep some dry powder for fire sales, but do not anchor every cycle to a fixed cash target; deploy proactively when a strong multi-day edge is present. See GUARDRAILS.md for the current cash-reserve policy."
+                if is_slow_swing_mode()
+                else "If the portfolio is underinvested (see GUARDRAILS.md for the current target invested floor), do not tolerate large idle cash balances; compare the best ranked names against hold and against the next-ranked ladder candidate."
+            ),
+            "When clean equity setups are weak, bonds and gold are acceptable deployment vehicles. SPY, QQQ, VTI, DIA, and IWM are forbidden buys (operator-managed dry powder) — rotate into single-name blue chips or bucket fallbacks instead.",
             "Blue-chip buys are valid when you can state a concrete sale / mispricing thesis rather than generic quality arguments.",
             "Use the valuation/fundamentals line to label each thesis explicitly: momentum, valuation rerating, both, or neither.",
-            "If no candidate is marked setup-ready, still decide whether one ranked name is buyable now on expected-return grounds; choose hold only when every plausible thesis is genuinely weaker than holding cash or passive beta.",
+            "If no candidate is marked setup-ready, still decide whether one ranked name is buyable now on expected-return grounds; choose hold only when every plausible thesis is genuinely weaker than holding cash AND than the next-ranked ladder candidate. (Passive beta is not a valid hurdle.)",
         ]
     )
     return "\n".join(lines)
@@ -378,6 +407,26 @@ def cmd_policy_context() -> None:
     except Exception as exc:
         logger.warning("Could not build live policy context: %s", exc)
         print(build_policy_prompt_context(account=None, positions=[]))
+
+
+def build_guardrails_prompt_context(project_root: Path | None = None) -> str:
+    """Read GUARDRAILS.md and return it wrapped as a prompt-safe block.
+
+    Returns empty string if the file is missing — debate_helpers consumers
+    handle empty context gracefully.
+    """
+    root = project_root or _project_root
+    content = _read_file(root / "GUARDRAILS.md")
+    if not content:
+        return ""
+    return (
+        "## Constitutional Guardrails (absolute — override any coaching brief)\n\n"
+        f"{content}"
+    )
+
+
+def cmd_guardrails_context() -> None:
+    print(build_guardrails_prompt_context())
 
 
 
@@ -481,6 +530,8 @@ if __name__ == "__main__":
         cmd_context(sys.argv[2])
     elif cmd == "policy_context":
         cmd_policy_context()
+    elif cmd == "guardrails_context":
+        cmd_guardrails_context()
     elif cmd == "market_research_context":
         cmd_market_research_context()
     elif cmd == "portfolio_review_context":

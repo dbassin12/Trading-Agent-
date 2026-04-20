@@ -20,7 +20,11 @@ from trading_agent.sizing import (
 )
 
 
-def _view(action: str, symbol: str = "SPY", confidence: float = 0.7) -> DebateView:
+def _view(action: str, symbol: str = "AAPL", confidence: float = 0.7) -> DebateView:
+    # Default symbol is a single-name stock (not passive beta) so the deployment
+    # override / ladder cascade paths don't short-circuit on the unconditional
+    # passive-beta block. Tests that specifically exercise the passive-beta
+    # guard pass SPY/QQQ/etc. explicitly.
     return DebateView(action=action, symbol=symbol, confidence=confidence)
 
 
@@ -187,7 +191,7 @@ class TestDeploymentOverride:
             gpt_final=_view("buy", confidence=0.7),
             claude=_view("hold", confidence=0.5),
             capital_deployment=self._deployment(bias="deploy"),
-            deployment_candidates=["SPY"],
+            deployment_candidates=["AAPL"],
         )
         assert outcome.action == "trade"
         assert outcome.side == "buy"
@@ -200,7 +204,7 @@ class TestDeploymentOverride:
             gpt_final=_view("buy", confidence=0.7),
             claude=_view("hold", confidence=0.5),
             capital_deployment=self._deployment(bias="watchful_deploy"),
-            deployment_candidates=["SPY"],
+            deployment_candidates=["AAPL"],
         )
         assert outcome.size_multiplier == DEPLOYMENT_SIZE_WATCHFUL
 
@@ -210,7 +214,7 @@ class TestDeploymentOverride:
             gpt_final=_view("buy", confidence=0.7),
             claude=_view("hold", confidence=0.5),
             capital_deployment=self._deployment(bias="something_else"),
-            deployment_candidates=["SPY"],
+            deployment_candidates=["AAPL"],
         )
         assert outcome.size_multiplier == DEPLOYMENT_SIZE_DEFAULT
 
@@ -218,12 +222,12 @@ class TestDeploymentOverride:
         outcome = decide_size(
             gpt_initial=_view("hold", confidence=0.5),
             gpt_final=_view("hold", confidence=0.5),
-            claude=_view("buy", symbol="QQQ", confidence=0.7),
+            claude=_view("buy", symbol="MSFT", confidence=0.7),
             capital_deployment=self._deployment(),
-            deployment_candidates=["QQQ"],
+            deployment_candidates=["MSFT"],
         )
         assert outcome.action == "trade"
-        assert outcome.symbol == "QQQ"
+        assert outcome.symbol == "MSFT"
         assert outcome.side == "buy"
 
     def test_buy_side_too_weak_blocks_override(self):
@@ -232,7 +236,7 @@ class TestDeploymentOverride:
             gpt_final=_view("buy", confidence=0.57),
             claude=_view("hold", confidence=0.5),
             capital_deployment=self._deployment(),
-            deployment_candidates=["SPY"],
+            deployment_candidates=["AAPL"],
         )
         assert outcome.action == "hold"
 
@@ -242,7 +246,7 @@ class TestDeploymentOverride:
             gpt_final=_view("buy", confidence=0.7),
             claude=_view("hold", confidence=0.67),
             capital_deployment=self._deployment(),
-            deployment_candidates=["SPY"],
+            deployment_candidates=["AAPL"],
         )
         assert outcome.action == "hold"
 
@@ -252,7 +256,7 @@ class TestDeploymentOverride:
             gpt_final=_view("buy", symbol="TSLA", confidence=0.7),
             claude=_view("hold", confidence=0.5),
             capital_deployment=self._deployment(),
-            deployment_candidates=["SPY", "QQQ"],
+            deployment_candidates=["AAPL", "MSFT"],
         )
         assert outcome.action == "hold"
 
@@ -262,7 +266,7 @@ class TestDeploymentOverride:
             gpt_final=_view("buy", confidence=0.7),
             claude=_view("hold", confidence=0.5),
             capital_deployment=self._deployment(is_underinvested=False),
-            deployment_candidates=["SPY"],
+            deployment_candidates=["AAPL"],
         )
         assert outcome.action == "hold"
 
@@ -272,7 +276,7 @@ class TestDeploymentOverride:
             gpt_final=_view("buy", confidence=0.7),
             claude=_view("hold", confidence=0.5),
             capital_deployment=self._deployment(available_deployment_pct=0),
-            deployment_candidates=["SPY"],
+            deployment_candidates=["AAPL"],
         )
         assert outcome.action == "hold"
 
@@ -292,9 +296,23 @@ class TestDeploymentOverride:
             gpt_final=_view("sell", confidence=0.7),
             claude=_view("hold", confidence=0.5),
             capital_deployment=self._deployment(),
+            deployment_candidates=["AAPL"],
+        )
+        assert outcome.action == "hold"
+
+    def test_passive_beta_always_blocks_deployment_override(self):
+        # SPY/QQQ/VTI/IWM/DIA are operator-managed dry powder, so the deployment
+        # override must never pick them regardless of experiment mode.
+        outcome = decide_size(
+            gpt_initial=_view("buy", symbol="SPY", confidence=0.7),
+            gpt_final=_view("buy", symbol="SPY", confidence=0.7),
+            claude=_view("hold", symbol="SPY", confidence=0.5),
+            capital_deployment=self._deployment(),
             deployment_candidates=["SPY"],
         )
         assert outcome.action == "hold"
+        assert outcome.side is None
+        assert "Disagreed" in outcome.reason
 
 
 class TestDisagreement:
@@ -414,7 +432,7 @@ class TestLadderCascade:
             candidate_ladder=[self._alt("TLT", confidence=0.60, deployment_bucket="bonds")],
         )
         assert outcome.action == "hold"  # shadow never changes action
-        assert outcome.symbol == "SPY"
+        assert outcome.symbol == "AAPL"
         assert any("[shadow cascade]" in rec.message for rec in caplog.records)
 
     # --- Off modes: cascade is gated ---
@@ -461,17 +479,17 @@ class TestLadderCascade:
     def test_bucket_penalty_rejects_same_bucket_marginal_alt(self, monkeypatch):
         """Same-bucket alt at 0.59 gets penalized to 0.54 (< 0.55) → rejected.
 
-        Primary is SPY (bucket=index). QQQ is also index. Alt confidence 0.59
+        Primary is AAPL (bucket=blue_chip). MSFT is also blue_chip. Alt confidence 0.59
         minus the 0.05 same-bucket penalty = 0.54, below LADDER_MIN_AVG (0.55).
         Falls to hold because the only alt was rejected.
         """
         monkeypatch.setenv("LADDER_CASCADE", "1")
         outcome = decide_size(
-            gpt_initial=_view("buy", symbol="SPY", confidence=0.3),
-            gpt_final=_view("buy", symbol="SPY", confidence=0.3),
-            claude=_view("buy", symbol="SPY", confidence=0.3),
+            gpt_initial=_view("buy", symbol="AAPL", confidence=0.3),
+            gpt_final=_view("buy", symbol="AAPL", confidence=0.3),
+            claude=_view("buy", symbol="AAPL", confidence=0.3),
             capital_deployment=self._deployment(),
-            candidate_ladder=[self._alt("QQQ", confidence=0.59, deployment_bucket="index")],
+            candidate_ladder=[self._alt("MSFT", confidence=0.59, deployment_bucket="blue_chip")],
         )
         assert outcome.action == "hold"
 
@@ -487,6 +505,19 @@ class TestLadderCascade:
         )
         assert outcome.action == "trade"
         assert outcome.symbol == "TLT"
+
+    def test_ladder_skips_passive_beta_candidates_unconditionally(self, monkeypatch):
+        # Passive beta is always skipped in the ladder, not just in swing mode.
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("buy", symbol="AMZN", confidence=0.3),
+            gpt_final=_view("buy", symbol="AMZN", confidence=0.3),
+            claude=_view("buy", symbol="AMZN", confidence=0.3),
+            capital_deployment=self._deployment(),
+            candidate_ladder=[self._alt("SPY", confidence=0.80, deployment_bucket="index")],
+        )
+        assert outcome.action == "hold"
+        assert outcome.side is None
 
     def test_stricter_threshold_rejects_alt_that_would_pass_primary(self, monkeypatch):
         """Alt at 0.50 passes primary's MIN_ACTIONABLE (0.4) but fails ladder (0.55)."""
@@ -532,6 +563,61 @@ class TestLadderCascade:
         assert outcome.symbol == "TLT"
         assert outcome.convergence == "disagreed"
 
+    def test_fires_at_unanimous_hold_when_underinvested(self, monkeypatch):
+        """Site 4 (new): both agree HOLD, but portfolio underinvested + deploy bias.
+
+        Before this branch had a cascade call, unanimous HOLD would short-circuit
+        and leave cash sitting. Now the ladder gets a chance to find a
+        policy-compliant deployment (bonds/gold/blue-chip/sector) so the bot
+        keeps progressing toward the 70% invested target.
+        """
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("hold", confidence=0.63),
+            gpt_final=_view("hold", confidence=0.63),
+            claude=_view("hold", confidence=0.63),
+            capital_deployment=self._deployment(bias="deploy"),
+            candidate_ladder=[self._alt("TLT", confidence=0.60, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "trade"
+        assert outcome.symbol == "TLT"
+        assert outcome.side == "buy"
+        assert outcome.size_multiplier == DEPLOYMENT_SIZE_DEPLOY
+        assert "Cascade" in outcome.reason
+        assert outcome.convergence == "agreed"
+
+    def test_unanimous_hold_no_deployment_context_stays_hold(self, monkeypatch):
+        """Cascade must remain gated on capital_deployment when both agree HOLD.
+
+        Without a deployment context (e.g., fully invested or no portfolio data),
+        unanimous HOLD should still resolve to HOLD — no speculative deployment.
+        """
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("hold", confidence=0.7),
+            gpt_final=_view("hold", confidence=0.7),
+            claude=_view("hold", confidence=0.7),
+            capital_deployment=None,
+            candidate_ladder=[self._alt("TLT", confidence=0.80, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "hold"
+        assert "Both final models agree to hold" in outcome.reason
+
+    def test_unanimous_hold_neutral_bias_stays_hold(self, monkeypatch):
+        """Cascade must remain gated on deploy bias — a balanced portfolio
+        with bias='balanced' should not trigger a cascade on unanimous HOLD.
+        """
+        monkeypatch.setenv("LADDER_CASCADE", "1")
+        outcome = decide_size(
+            gpt_initial=_view("hold", confidence=0.7),
+            gpt_final=_view("hold", confidence=0.7),
+            claude=_view("hold", confidence=0.7),
+            capital_deployment=self._deployment(bias="balanced"),
+            candidate_ladder=[self._alt("TLT", confidence=0.80, deployment_bucket="bonds")],
+        )
+        assert outcome.action == "hold"
+        assert "Both final models agree to hold" in outcome.reason
+
     # --- Safety / circuit-breaker ---
 
     def test_max_steps_circuit_breaker(self, monkeypatch):
@@ -557,4 +643,4 @@ class TestLadderCascade:
         )
         # All 5 evaluated alts are action=hold → skipped → exhaustion → hold.
         assert outcome.action == "hold"
-        assert outcome.symbol == "SPY"  # primary symbol, not TLT
+        assert outcome.symbol == "AAPL"  # primary symbol, not TLT

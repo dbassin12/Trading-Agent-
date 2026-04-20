@@ -9,6 +9,17 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
+# Source .env at the bash level so env-gated flags (LADDER_CASCADE, EXPERIMENT_MODE,
+# TRAILING_STOP_PCT, etc.) are honored before any `export ... :-default` guard
+# below. Without this step, cron runs silently ignored `.env` and picked up the
+# bash-level defaults — a known drift bug we burned a phase chasing.
+if [ -f .env ]; then
+    set -a
+    # shellcheck disable=SC1091
+    source .env
+    set +a
+fi
+
 source .venv/bin/activate
 
 # Portability: macOS ships without GNU `timeout`. Prefer `timeout`, fall back
@@ -22,6 +33,22 @@ else
     echo "Install GNU coreutils: brew install coreutils" >&2
     exit 1
 fi
+
+# Env vars that make claude -p silently switch from Claude Max OAuth to
+# API-key auth (different rate limits, billable, and observed to hang
+# on repeated calls inside a Claude Code session on 2026-04-17). Scrubbed
+# before every claude -p invocation so behavior is consistent whether run
+# under cron (clean env, no-op) or from inside a Claude Code session.
+CLAUDE_OAUTH_SCRUB=(
+    env
+    -u ANTHROPIC_API_KEY
+    -u CLAUDECODE
+    -u CLAUDE_CODE_ENTRYPOINT
+    -u CLAUDE_CODE_EXECPATH
+    -u CLAUDE_AGENT_SDK_VERSION
+    -u CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING
+    -u CLAUDE_CODE_SESSION_ID
+)
 
 DATA_DIR="$PROJECT_DIR/data"
 LOG_DIR="$DATA_DIR/logs"
@@ -42,6 +69,11 @@ case "$DEBATE_MODE" in
 esac
 
 RUN_EXECUTION="${RUN_EXECUTION:-0}"
+
+# Ladder cascade defaults to `shadow` (log-only) so a missing `.env` never
+# silently promotes the feature to active. Explicit operator override via
+# `.env` (LADDER_CASCADE=1 or =shadow) is honored via the .env sourcing above.
+export LADDER_CASCADE="${LADDER_CASCADE:-shadow}"
 
 # Track which models actually ran (for scorekeeper)
 SCOUT_MODEL=""
@@ -102,7 +134,7 @@ try_model() {
         # Disable tools: Sage's critique only needs the inline Scout analysis and
         # technical data in the prompt. With tools enabled, Opus burns all 5 turns
         # on exploration and exits with "Reached max turns" before producing JSON.
-        echo "$prompt" | "$TIMEOUT_BIN" 300 claude -p --model "$model" --max-turns "$MAX_TURNS" \
+        echo "$prompt" | "$TIMEOUT_BIN" 300 "${CLAUDE_OAUTH_SCRUB[@]}" claude -p --model "$model" --max-turns "$MAX_TURNS" \
             --tools "" > "$outfile" 2>> "$LOG_FILE"
     elif [ "$via" = "openclaw" ]; then
         # $model is the OpenClaw agent id (e.g. "scout"). Model routing/fallback
@@ -218,7 +250,7 @@ else:
 
         # Recovery probe: try a lightweight Sage ping (1 turn, 30s timeout)
         log "Kill switch active (${KS_REASON}) — attempting recovery probe..."
-        if echo "Reply with OK" | "$TIMEOUT_BIN" 30 claude -p --model opus --max-turns 1 > /dev/null 2>> "$LOG_FILE"; then
+        if echo "Reply with OK" | "$TIMEOUT_BIN" 30 "${CLAUDE_OAUTH_SCRUB[@]}" claude -p --model opus --max-turns 1 > /dev/null 2>> "$LOG_FILE"; then
             log "Recovery probe succeeded — clearing kill switch"
             rm -f "$KILL_SWITCH_FILE"
             emit_telemetry "recovered" "Kill switch cleared after recovery probe" \
@@ -239,11 +271,34 @@ fi
 # ─── Stage 0: Hermes Guard (BEFORE everything else) ───────────────────────────
 
 log "Stage 0/9: Running Hermes guard..."
-GUARD_RESULT=$(python -m trading_agent.hermes_guard 2>> "$LOG_FILE" || echo '{"status":"error"}')
+GUARD_RESULT=$(python -m trading_agent.hermes_guard 2>> "$LOG_FILE" || echo '{"status":"error","harness":{"openclaw_degraded":true,"hermes_degraded":true}}')
 GUARD_STATUS=$(echo "$GUARD_RESULT" | python -c "import sys,json; print(json.load(sys.stdin).get('status','error'))")
 log "Hermes guard: $GUARD_STATUS"
 
-# ─── Brief injection decision (A/B + kill-switch) ─────────────────────────────
+# Harness health: parse the `harness` field appended by hermes_guard's CLI.
+# When the OpenClaw gateway is down, we log + notify loudly; the Scout
+# fallback chain in models.json picks up claude-cli as option 2, so the
+# debate still runs (losing multi-provider triangulation for this cycle).
+# When Hermes is unreadable, we skip brief injection (similar to hermes_ks).
+OPENCLAW_DEGRADED=$(echo "$GUARD_RESULT" | python -c "import sys,json; print(int(json.load(sys.stdin).get('harness',{}).get('openclaw_degraded', False)))")
+HERMES_DEGRADED=$(echo "$GUARD_RESULT" | python -c "import sys,json; print(int(json.load(sys.stdin).get('harness',{}).get('hermes_degraded', False)))")
+OPENCLAW_REASON=$(echo "$GUARD_RESULT" | python -c "import sys,json; print(json.load(sys.stdin).get('harness',{}).get('openclaw_reason',''))")
+HERMES_REASON=$(echo "$GUARD_RESULT" | python -c "import sys,json; print(json.load(sys.stdin).get('harness',{}).get('hermes_reason',''))")
+
+if [ "$OPENCLAW_DEGRADED" = "1" ]; then
+    log "⚠️ OpenClaw DEGRADED: $OPENCLAW_REASON — Scout will try claude-cli fallback (multi-provider compromised this cycle)"
+    export OPENCLAW_DEGRADED=1
+    if [ -f "$HOME/.openclaw/workspace/scripts/notify.sh" ]; then
+        bash "$HOME/.openclaw/workspace/scripts/notify.sh" \
+            "⚠️ Trading: OpenClaw harness degraded ($OPENCLAW_REASON) — debate proceeding with claude-cli fallback" 2>/dev/null || true
+    fi
+fi
+
+if [ "$HERMES_DEGRADED" = "1" ]; then
+    log "⚠️ Hermes DEGRADED: $HERMES_REASON — skipping brief injection this cycle"
+fi
+
+# ─── Brief injection decision (A/B + kill-switch + harness) ─────────────────────
 
 # Check hermes kill switch
 HERMES_KS=$(python -c "
@@ -253,7 +308,12 @@ p = Path('$HERMES_DIR/hermes_kill_switch.json')
 print(json.loads(p.read_text()).get('active', False) if p.exists() else False)
 " 2>/dev/null || echo "False")
 
-if [ "$HERMES_KS" = "True" ]; then
+if [ "$HERMES_DEGRADED" = "1" ]; then
+    # Harness-level degradation: the track_record.json the briefs depend on is
+    # unreadable, so don't inject a stale/empty brief into Scout + Sage.
+    BRIEF_INJECTED=0
+    log "Brief injection: DISABLED (hermes harness degraded)"
+elif [ "$HERMES_KS" = "True" ]; then
     BRIEF_INJECTED=0
     log "Brief injection: DISABLED (hermes kill switch)"
 else
@@ -354,6 +414,7 @@ print(json.dumps(d.get('market_regime', d.get('market_research', {}).get('regime
 ")
 
 TECHNICAL_DATA=$(cat "data/signals/technical.json")
+GUARDRAILS_CONTEXT=$(python -m trading_agent.debate_helpers guardrails_context 2>/dev/null || echo "")
 POLICY_CONTEXT=$(python -m trading_agent.debate_helpers policy_context 2>/dev/null || echo "")
 LONG_ENTRY_CONTEXT=$(python -m trading_agent.debate_helpers market_research_context 2>/dev/null || echo "")
 PORTFOLIO_REVIEW_CONTEXT=$(python -m trading_agent.debate_helpers portfolio_review_context 2>/dev/null || echo "")
@@ -412,7 +473,7 @@ Your job:
 4. Assess risk/reward ratio for each potential trade
 5. Actively compare at least 3 plausible buy candidates when that many exist across the research list / long-entry board
 6. For any blue-chip buy, require a specific sale / mispricing thesis (e.g. overreaction, valuation disconnect, temporary sentiment dislocation, or underappreciated catalyst) rather than generic quality-company hand-waving
-7. Treat hold as an earned conclusion only after explaining why the best policy-compliant buy candidate still has worse expected return than holding cash and worse expected return than lazy SPY/QQQ beta
+7. Treat hold as an earned conclusion only after explaining why the best policy-compliant buy candidate still has worse expected return than (a) holding cash AND (b) the next-ranked ladder candidate. Passive beta (SPY/QQQ/VTI/DIA/IWM) is NOT a valid hurdle — you are forbidden from buying it, so comparing to it is pointless.
 8. Form a thesis with clear reasoning and pick the single best action
 
 Important behavioral rules:
@@ -438,6 +499,8 @@ $PORTFOLIO_REVIEW_CONTEXT
 
 Market regime:
 $MARKET_REGIME
+
+$GUARDRAILS_CONTEXT
 
 Policy constraints you must obey:
 $POLICY_CONTEXT
@@ -495,7 +558,7 @@ Your job:
 3. Consider what could go wrong — tail risks, liquidity issues, macro shifts
 4. Form your own independent thesis with the best policy-compliant alternative
 5. If you reject Scout's preferred buy, propose the next-best higher-expected-return compliant buy instead of lazily collapsing to hold
-6. Hold is allowed only when you can explain why every plausible candidate buy is inferior to both cash/hold and passive beta
+6. Hold is allowed only when you can explain why every plausible candidate buy is inferior to both cash/hold AND the next-ranked ladder candidate. Passive beta is forbidden to buy, so it is not a valid hurdle.
 7. Be honest — if Scout is right, say so. Don't be contrarian for the sake of it.
 
 Important behavioral rules:
@@ -523,6 +586,8 @@ $PORTFOLIO_REVIEW_CONTEXT
 
 Market regime:
 $MARKET_REGIME
+
+$GUARDRAILS_CONTEXT
 
 Policy constraints you must obey:
 $POLICY_CONTEXT
@@ -587,7 +652,7 @@ Think through this carefully — you can use tools to pull additional data if ne
 3. If Sage makes a good point, update your position — don't be stubborn
 4. If you can defend your thesis with additional evidence, do so
 5. End with a ranked best-buy decision among the serious candidates you considered
-6. Only choose hold if you can state the concrete blocker that makes every plausible buy inferior to both hold and passive beta
+6. Only choose hold if you can state the concrete blocker that makes every plausible buy inferior to both holding cash AND the next-ranked ladder candidate. (Passive beta is forbidden to buy, so it is not a valid hurdle.)
 7. If a discounted blue-chip is your final pick, state the exact mispricing / sale thesis that makes it buyable now
 8. Form your FINAL position
 
@@ -615,6 +680,8 @@ $PORTFOLIO_REVIEW_CONTEXT
 
 Market regime:
 $MARKET_REGIME
+
+$GUARDRAILS_CONTEXT
 
 Policy constraints you must obey:
 $POLICY_CONTEXT

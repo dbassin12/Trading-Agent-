@@ -153,6 +153,21 @@ def run_guard() -> str:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     status = run_guard()
-    print(json.dumps({"status": status}))
+    # Attach harness-health probes so run_debate.sh can degrade gracefully
+    # when OpenClaw or Hermes is down without touching run_guard's existing
+    # coaching-status contract (tests already pin that string).
+    try:
+        from trading_agent.harness_health import probe_harness_status
+        harness = probe_harness_status().to_dict()
+    except Exception as exc:  # defensive — probes must never crash the guard
+        harness = {
+            "openclaw_healthy": False,
+            "openclaw_reason": f"probe failed: {exc}",
+            "hermes_readable": False,
+            "hermes_reason": f"probe failed: {exc}",
+            "openclaw_degraded": True,
+            "hermes_degraded": True,
+        }
+    print(json.dumps({"status": status, "harness": harness}))
     # Exit 0 always — the guard informs, run_debate.sh reads the kill switch file
     sys.exit(0)

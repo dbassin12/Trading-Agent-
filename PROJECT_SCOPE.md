@@ -1,6 +1,6 @@
 # Trading-Agent Project Scope
 
-_Last updated: 2026-04-15 EDT_
+_Last updated: 2026-04-15 EDT (Ladder Cascade Phase 1 shipped, awaiting shadow rollout)_
 
 ## What this project is
 
@@ -25,7 +25,7 @@ The intended end-state **is**:
 
 The project’s practical mission is:
 
-> Deploy capital intelligently while keeping roughly a 30% cash reserve, using a debate architecture, clear operator explanations, and strict paper-trading safety before any live ambitions.
+> Deploy capital intelligently within the cash-reserve policy (see [GUARDRAILS.md](GUARDRAILS.md)), using a debate architecture, clear operator explanations, and strict paper-trading safety before any live ambitions.
 
 That means the system should:
 - find valid opportunities
@@ -182,7 +182,7 @@ Operator trust is part of the product, not a nice-to-have.
 
 ## 8. Current reserve / deployment objective
 This is the intended policy direction:
-- maintain roughly **30% cash reserve**
+- maintain the cash reserve specified in [GUARDRAILS.md](GUARDRAILS.md)
 - deploy excess cash intelligently
 - do **not** force trades just to be active
 - when equity setups are weak, consider:
@@ -195,7 +195,7 @@ This is a crucial part of scope.
 
 The bot should not behave like:
 - “one stock or nothing”
-- “if top stock is weak, stay 80% cash forever”
+- (observed anti-pattern) “if top stock is weak, stay 80% cash forever”
 
 It should behave like:
 - “what is the next best way to deploy capital while staying within policy?”
@@ -224,27 +224,43 @@ This is no longer a mockup.
 ## What is still unfinished / weak
 These are still within scope and still need real work:
 
-### 1. Single-candidate decision collapse
-The current architecture still tends to:
-- rank many names
-- debate one winner
-- if that winner fails, default too easily to hold
+### 1. Single-candidate decision collapse — _fixed in code, gated for rollout_
+**Status:** Phase 0 + Phase 1 of the **Ladder Cascade** shipped on
+`ladder-cascade-phase-0` branch (commits `c63c81a`, `b1cc755`).
 
-This is the biggest design weakness right now.
+The architecture now supports a ranked candidate ladder:
+- debate prompts emit `ranked_alternatives` per model
+- consensus merges them sage-first into a candidate ladder
+- `decide_size` walks the ladder at hold-return sites before defaulting to hold
+- stricter thresholds + bucket-diversity penalty prevent low-conviction
+  fallbacks from sneaking in
 
-### 2. Portfolio allocator behavior
-The system is not yet a true multi-asset allocator.
-It is still too close to a one-pick funnel.
+Behavior is **off in production** until `LADDER_CASCADE` is set in `.env`
+(`shadow` to log, `1` to act). See [HANDOFF_LADDER_CASCADE.md](HANDOFF_LADDER_CASCADE.md)
+for rollout protocol.
 
-Desired future behavior:
-- ranked candidate ladder
-- fallback candidates
-- deployment alternatives (bonds/gold/indexes) evaluated explicitly
-- hold only after the ladder is exhausted
+This was the biggest design weakness. It is no longer an open architectural
+question — it is now an operational rollout question.
+
+### 2. Portfolio allocator behavior — _partial: cascade is step one, not end-state_
+The Ladder Cascade gives the system a fallback path when the primary pick
+fails. That moves the system from "one winner or nothing" toward "walk a
+ranked ladder before holding."
+
+What's still **not** there:
+- multi-position signals (e.g. "buy 0.2x TLT + 0.2x NVDA simultaneously")
+- a true allocator that thinks about portfolio shape, not just next trade
+- Option A — second-pass Sage call when cascade's best alt is below thresholds
+- Option C — full allocator rewrite as its own pipeline lane
+
+The cascade is a structural patch, not a redesign. The end-state is still a
+real allocator.
 
 ### 3. Valuation confidence honesty
 Valuation is helpful, but still partly model-heavy and sometimes low-confidence.
-This needs continued hardening.
+This needs continued hardening. Valuation v2 — porting owner-earnings DCF,
+scenario weighting, implied annual return, and max-buy from
+`valuationlabv5.html` — is the next major lift after cascade is fully promoted.
 
 ### 4. Runtime robustness
 The project has repeatedly surfaced honest runtime bugs:
@@ -253,7 +269,10 @@ The project has repeatedly surfaced honest runtime bugs:
 - wrong artifact passed between stages
 - reporting mismatches
 
-Reliability work is still in scope.
+Reliability work is still in scope. The Phase 0 JSON parser swap is the most
+recent example: a brittle regex that worked on flat JSON would have silently
+fallen through to synthetic-hold once Phase 1 added nested arrays. We pre-empted
+that by replacing the regex *before* changing the prompt schema.
 
 ---
 
@@ -273,22 +292,30 @@ It is also not supposed to be:
 ---
 
 ## Near-term architectural direction
-The next honest evolution is:
 
-### Move from
-**single-candidate winner-take-all**
+### Step that landed: ranked deployment ladder (Phase 0 + Phase 1)
+The move **from single-candidate winner-take-all to ranked deployment ladder**
+is now in code. Specifically:
+- Scout, Sage, and Rebuttal prompts emit `ranked_alternatives`
+- Consensus merges them into a candidate ladder
+- `decide_size` walks the ladder before holding
+- Stricter cascade thresholds prevent low-conviction fallbacks
+- Feature-flagged via `LADDER_CASCADE` (unset|shadow|1)
 
-to
+What's left for this work: shadow rollout for ~1 week, then promote to
+`LADDER_CASCADE=1`, then 2 weeks of paper-trading observation, then Phase 3
+(remove the flag).
 
-### ranked deployment ladder / portfolio allocator
-That means:
-- compare multiple serious candidates
-- preserve a ranked shortlist
-- if top candidate fails, move to next-best valid deployment candidate
-- include fallback assets like bonds/gold when equities are weak
-- hold only when the whole board is truly unattractive
+### Next architectural step: real allocator
+After cascade is fully promoted and stable, the next direction is:
+- multi-position signals (a single decision can trigger >1 trade)
+- portfolio-shape thinking (not just "what's next" but "what mix")
+- Option A or Option C from
+  [OPUS_HANDOFF_SINGLE_CANDIDATE_ARCHITECTURE.md](OPUS_HANDOFF_SINGLE_CANDIDATE_ARCHITECTURE.md):
+  either a second-pass Sage call for ladder-exhaustion cases, or a full
+  allocator rewrite as its own pipeline lane
 
-That is now the core design problem to solve.
+That is the next core design problem.
 
 ---
 
@@ -311,6 +338,11 @@ Trading-Agent is scoped as a **paper-first, debate-driven, operator-visible port
 
 It already does real work.
 
-But the major unfinished step is still this:
+The major architectural step — **moving from one-pick funnel to ranked
+deployment ladder** — has been built and is awaiting shadow rollout. Once
+shadow data is clean for ~1 week, flip `LADDER_CASCADE=1` and run paper for
+2 weeks. (Observed baseline drift: cash% sat at 78–83% pre-cascade; target trajectory is toward the current invested-floor regime — see [GUARDRAILS.md](GUARDRAILS.md).)
 
-> turn it from a one-pick stock chooser into a real deployment-aware portfolio allocator that can see the board, keep roughly 30% cash, and move down a ladder of valid alternatives instead of collapsing too early to hold.
+After cascade is fully promoted, the next major step is a real allocator —
+multi-position signals and portfolio-shape thinking, not just trade-by-trade
+decisions.

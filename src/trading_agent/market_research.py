@@ -14,11 +14,11 @@ from trading_agent.experiment import (
     is_swing_experiment_mode,
 )
 from trading_agent.deployment_buckets import (
-    THEME_CONCENTRATION_LIMIT_PCT,
     deployment_bucket_for_symbol,
     long_position_theme_exposure,
     theme_bucket_for_symbol,
 )
+from trading_agent.policy_constants import THEME_CONCENTRATION_LIMIT_PCT
 from trading_agent.policy import CapitalDeploymentAssessment, CapitalDeploymentPolicy
 from trading_agent.strategy import WATCHLIST
 from trading_agent.technical import compute_indicators
