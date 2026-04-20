@@ -800,6 +800,124 @@ def test_execute_consensus_trade_sell_does_not_attempt_trailing_stop(monkeypatch
     assert "trailing_stop" not in result
 
 
+def test_execute_consensus_trade_buy_uses_qty_when_quote_available(monkeypatch, tmp_path: Path, config: Config):
+    """When a live quote is available, the buy submits as a whole-share qty
+    order rather than a notional order. This produces non-fractional positions
+    that can carry GTC trailing-stop orders (which Alpaca rejects on
+    fractional shares).
+    """
+    from trading_agent import execute_consensus as module
+
+    signal_path = tmp_path / "data" / "signals" / "latest_signal.json"
+    _write_signal(signal_path, decision_window="premarket", symbol="JPM", size_multiplier=0.5)
+
+    submitted_kwargs: dict = {}
+
+    class FakeClient:
+        def __init__(self, _config):
+            pass
+
+        def is_market_open(self):
+            return True
+
+        def get_account(self):
+            return {
+                "equity": 100000.0, "cash": 60000.0, "buying_power": 120000.0,
+                "portfolio_value": 100000.0, "daytrade_count": 0, "status": "ACTIVE",
+            }
+
+        def get_positions(self):
+            return []
+
+        def get_quote(self, symbol):
+            return {"symbol": symbol, "ask_price": 300.0, "bid_price": 299.5}
+
+        def submit_market_order(self, **kwargs):
+            submitted_kwargs.update(kwargs)
+            return {
+                "id": "order-q1",
+                "symbol": kwargs["symbol"],
+                "side": kwargs["side"],
+                "qty": str(kwargs.get("qty")) if kwargs.get("qty") is not None else None,
+                "notional": str(kwargs.get("notional")) if kwargs.get("notional") is not None else None,
+                "status": "filled", "type": "market",
+            }
+
+        def submit_trailing_stop(self, **kwargs):
+            return {"id": "trail-q1", "symbol": kwargs["symbol"], "side": "sell", "qty": str(kwargs["qty"]), "trail_percent": str(kwargs["trail_percent"]), "status": "accepted"}
+
+    monkeypatch.setattr(module, "load_config", lambda: config)
+    monkeypatch.setattr(module, "AlpacaClient", FakeClient)
+    monkeypatch.setattr(module, "TradeDB", FakeDB)
+    monkeypatch.setattr(module, "notify", lambda message, _config: None)
+
+    result = module.execute_consensus_trade(
+        signal_path,
+        expected_mode="premarket",
+        artifact_root=tmp_path,
+    )
+
+    # Notional = 100000 * 0.10 * 0.5 = 5000; ask = 300; whole shares = 16
+    assert submitted_kwargs.get("qty") == 16
+    assert "notional" not in submitted_kwargs
+    assert result["status"] == "submitted"
+    assert result["trailing_stop"]["attached"] is True
+
+
+def test_execute_consensus_trade_buy_falls_back_to_notional_when_quote_fails(monkeypatch, tmp_path: Path, config: Config):
+    from trading_agent import execute_consensus as module
+
+    signal_path = tmp_path / "data" / "signals" / "latest_signal.json"
+    _write_signal(signal_path, decision_window="premarket", size_multiplier=0.5)
+
+    submitted_kwargs: dict = {}
+
+    class FakeClient:
+        def __init__(self, _config):
+            pass
+
+        def is_market_open(self):
+            return True
+
+        def get_account(self):
+            return {
+                "equity": 1000.0, "cash": 600.0, "buying_power": 1200.0,
+                "portfolio_value": 1000.0, "daytrade_count": 0, "status": "ACTIVE",
+            }
+
+        def get_positions(self):
+            return []
+
+        def get_quote(self, symbol):
+            raise RuntimeError("alpaca data API down")
+
+        def submit_market_order(self, **kwargs):
+            submitted_kwargs.update(kwargs)
+            return {
+                "id": "order-q2",
+                "symbol": kwargs["symbol"],
+                "side": kwargs["side"],
+                "qty": None,
+                "notional": str(kwargs.get("notional")),
+                "status": "accepted", "type": "market",
+            }
+
+    monkeypatch.setattr(module, "load_config", lambda: config)
+    monkeypatch.setattr(module, "AlpacaClient", FakeClient)
+    monkeypatch.setattr(module, "TradeDB", FakeDB)
+    monkeypatch.setattr(module, "notify", lambda message, _config: None)
+
+    result = module.execute_consensus_trade(
+        signal_path,
+        expected_mode="premarket",
+        artifact_root=tmp_path,
+    )
+
+    assert "notional" in submitted_kwargs
+    assert submitted_kwargs.get("qty") is None
+    assert result["status"] == "submitted"
+
+
 def test_execute_consensus_trade_buy_continues_when_trailing_stop_attach_fails(monkeypatch, tmp_path: Path, config: Config):
     from trading_agent import execute_consensus as module
 

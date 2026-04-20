@@ -44,6 +44,7 @@ from trading_agent.deployment_buckets import (
     long_position_theme_exposure,
     theme_bucket_for_symbol,
 )
+from trading_agent.execution.broker_submit import notional_to_whole_shares
 from trading_agent.experiment import is_passive_beta_symbol
 from trading_agent.notifier import notify
 from trading_agent.policy_constants import (
@@ -394,12 +395,21 @@ def run_force_deploy(
     for cand in plan.candidates:
         trail_pct = _trail_pct_for(cand)
         try:
-            order = client.submit_market_order(
-                symbol=cand.symbol,
-                notional=plan.per_position_notional,
-                side="buy",
-                time_in_force="day",
-            )
+            shares = notional_to_whole_shares(client, cand.symbol, plan.per_position_notional)
+            if shares is not None:
+                order = client.submit_market_order(
+                    symbol=cand.symbol,
+                    qty=shares,
+                    side="buy",
+                    time_in_force="day",
+                )
+            else:
+                order = client.submit_market_order(
+                    symbol=cand.symbol,
+                    notional=plan.per_position_notional,
+                    side="buy",
+                    time_in_force="day",
+                )
             # Extract filled qty if available. Notional buys fill in fractional
             # shares; the trailing stop needs that qty. If the fill hasn't
             # settled yet (typical for market-open orders), we defer the

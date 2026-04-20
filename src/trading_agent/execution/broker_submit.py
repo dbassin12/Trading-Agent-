@@ -15,6 +15,29 @@ def resolve_order_notional(signal: dict[str, Any], equity: float) -> float:
 
 
 
+def notional_to_whole_shares(client: Any, symbol: str, notional: float) -> int | None:
+    """Convert a notional dollar amount to a whole-share qty using current ask.
+
+    Whole-share buys produce non-fractional positions, which Alpaca allows to
+    carry GTC trailing-stop orders (fractional positions are blocked from
+    trailing-stops entirely). Returns None when the quote is unavailable or
+    when the notional buys less than one whole share — caller should fall
+    back to a notional buy in those cases.
+
+    Best-effort: never raises; quote failures return None.
+    """
+    try:
+        quote = client.get_quote(symbol)
+        ask = float(quote.get("ask_price") or 0)
+    except Exception:
+        return None
+    if ask <= 0:
+        return None
+    shares = int(notional // ask)
+    return shares if shares >= 1 else None
+
+
+
 def _find_position_qty(positions: list[dict], symbol: str) -> float:
     for position in positions:
         if position.get("symbol") == symbol:
@@ -49,8 +72,14 @@ def submit_signal_order(
     action = signal["action"]
     if action == "buy":
         notional = resolve_order_notional(signal, equity)
-        order_request: dict[str, float | str] = {"symbol": symbol, "notional": notional, "side": action}
-        order_description = f"${notional:.2f}"
+        shares = notional_to_whole_shares(client, symbol, notional)
+        order_request: dict[str, float | int | str]
+        if shares is not None:
+            order_request = {"symbol": symbol, "qty": shares, "side": action}
+            order_description = f"{shares} shares (~${notional:.2f})"
+        else:
+            order_request = {"symbol": symbol, "notional": notional, "side": action}
+            order_description = f"${notional:.2f}"
     elif action == "sell":
         qty = resolve_sell_qty(signal, positions)
         order_request = {"symbol": symbol, "qty": qty, "side": action}
