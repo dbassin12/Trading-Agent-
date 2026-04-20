@@ -219,7 +219,7 @@ def build_deployment_plan(
     theme_exposure_dollars = dict(long_position_theme_exposure(positions))
     invested_value = sum(theme_exposure_dollars.values())
 
-    max_per_position = equity * MAX_POSITION_PCT
+    max_per_position = round(equity * MAX_POSITION_PCT, 2)
 
     # First filter pass: remove candidates that fail hard policy (passive beta,
     # already maxed, wrong direction). Keep ordering.
