@@ -20,6 +20,7 @@ from alpaca.trading.requests import (
     GetOrdersRequest,
     LimitOrderRequest,
     MarketOrderRequest,
+    StopOrderRequest,
     TrailingStopOrderRequest,
 )
 
@@ -434,6 +435,70 @@ class AlpacaClient:
             "status": order.status.value,
             "type": order.type.value,
         }
+
+    def submit_stop_order(
+        self,
+        symbol: str,
+        qty: float,
+        stop_price: float,
+        time_in_force: str = "day",
+    ) -> dict:
+        """Submit a fixed-price stop SELL. Used for fractional positions where
+        Alpaca rejects trailing-stop orders. DAY tif means the stop expires at
+        close — caller (the daily restop cron) re-attaches the next morning.
+        """
+        tif = TimeInForce.DAY if time_in_force == "day" else TimeInForce.GTC
+        request = StopOrderRequest(
+            symbol=symbol,
+            qty=qty,
+            side=OrderSide.SELL,
+            time_in_force=tif,
+            stop_price=round(stop_price, 2),
+        )
+        order = self.trading.submit_order(request)
+        logger.info(
+            "Stop attached: %s qty=%s stop=$%.2f tif=%s | order_id=%s",
+            symbol,
+            qty,
+            stop_price,
+            time_in_force,
+            order.id,
+        )
+        return {
+            "id": str(order.id),
+            "symbol": order.symbol,
+            "side": order.side.value,
+            "qty": str(order.qty) if order.qty else None,
+            "stop_price": str(order.stop_price) if order.stop_price is not None else None,
+            "status": order.status.value,
+            "type": order.type.value,
+        }
+
+    def get_open_orders(self, symbols: list[str] | None = None) -> list[dict]:
+        """Return all open orders, optionally filtered by symbol list. Used by
+        the daily restop cron to find existing protective stops to cancel
+        before re-attaching fresh ones.
+        """
+        request = GetOrdersRequest(status=QueryOrderStatus.OPEN, symbols=symbols)
+        orders = self.trading.get_orders(filter=request)
+        result = []
+        for o in orders:
+            result.append({
+                "id": str(o.id),
+                "symbol": o.symbol,
+                "side": o.side.value,
+                "qty": str(o.qty) if o.qty else None,
+                "type": o.type.value,
+                "status": o.status.value,
+                "stop_price": str(o.stop_price) if o.stop_price is not None else None,
+                "trail_percent": str(o.trail_percent) if o.trail_percent is not None else None,
+            })
+        return result
+
+    def cancel_order(self, order_id: str) -> None:
+        """Cancel an open order by id. No return — Alpaca returns 204 on success."""
+        self.trading.cancel_order_by_id(order_id)
+        logger.info("Order cancelled: %s", order_id)
 
     def get_recent_orders(self, limit: int = 10) -> list[dict]:
         orders = self.trading.get_orders(

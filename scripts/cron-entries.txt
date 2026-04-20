@@ -20,6 +20,12 @@
 35 15 * * 1-5  EXECUTION_MODE=preclose  /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_execute_latest.sh >> /tmp/trading-execute.log 2>&1
 58 15 * * 1-5  EXECUTION_MODE=eod       /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_execute_latest.sh >> /tmp/trading-execute.log 2>&1
 
+# Daily auto-restop for protective stops (3 min after market open on weekdays).
+# Whole-share positions get GTC trailing; fractional positions get DAY fixed
+# stops at -7% (Alpaca rejects trailing-stop on fractional). DAY stops auto-
+# cancel at close, hence the daily refresh.
+33 9 * * 1-5 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_daily_restop.sh >> /tmp/trading-daily-restop.log 2>&1
+
 # Watchdog (health monitoring only; not a polling trader)
 */15 9-16 * * 1-5 /bin/bash /Users/davidsopenclaw/projects/Trading-Agent-/scripts/run_watchdog.sh >> /tmp/trading-watchdog.log 2>&1
 
