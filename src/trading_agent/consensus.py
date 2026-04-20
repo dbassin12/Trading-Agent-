@@ -206,15 +206,22 @@ def build_signal_artifact(
     expression_asset_class = str((trade_expression or {}).get("asset_class") or "").lower()
     options_expression = expression_asset_class == "option"
     option_execution_supported = bool((trade_expression or {}).get("execution_supported"))
+    risk_summary = decision.reason
+    # When the consensus picked an options structure that the execution layer
+    # can't handle (e.g. multi-leg call spreads on paper), fall back to a plain
+    # stock buy of the same underlying. The trade thesis is the same — only the
+    # preferred structure was research-tier. This keeps the bot trading instead
+    # of perpetually emitting research_only signals.
+    if options_expression and not option_execution_supported:
+        blocker = (trade_expression or {}).get("execution_blocker", "execution not supported")
+        risk_summary = (
+            f"{decision.reason} | Falling back to stock {decision.side or 'buy'} of underlying: {blocker}"
+        )
+        trade_expression = None
+        options_expression = False
     approved_for_execution = decision.action == "trade" and (
         not options_expression or option_execution_supported
     )
-    risk_summary = decision.reason
-    if options_expression and not option_execution_supported:
-        risk_summary = (
-            f"{decision.reason} | Options expression is research-only for now: "
-            f"{trade_expression.get('execution_blocker', 'execution not supported')}"
-        )
     return {
         "signal_id": signal_metadata["signal_id"],
         "generated_at": generated_at,
