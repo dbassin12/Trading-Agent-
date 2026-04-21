@@ -42,9 +42,9 @@ _MODE_ALIASES = {
 }
 _MODE_EXPIRY_MINUTES = {
     "premarket": 50,
-    "midday": 10,
-    "preclose": 10,
-    "eod": 3,
+    "midday": 30,
+    "preclose": 30,
+    "eod": 30,
 }
 
 

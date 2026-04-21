@@ -22,7 +22,11 @@ mkdir -p "$LOG_DIR" "$SIGNALS_DIR"
 LOG_FILE="$LOG_DIR/execute-${EXECUTION_MODE}-$(date +%Y-%m-%d-%H%M).log"
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Execute-only window starting for mode=$EXECUTION_MODE" | tee -a "$LOG_FILE"
-python -m trading_agent.execute_consensus --mode "$EXECUTION_MODE" "$SIGNALS_DIR/latest_signal.json" 2>&1 | tee -a "$LOG_FILE"
+# No explicit signal path — the consumer auto-resolves to
+# data/signals/latest_signal.${EXECUTION_MODE}.json. If no debate has produced
+# a signal for this window, the executor returns refusal_code=no_signal_for_window
+# and no-ops cleanly (instead of falsely consuming another window's signal).
+python -m trading_agent.execute_consensus --mode "$EXECUTION_MODE" 2>&1 | tee -a "$LOG_FILE"
 EXIT_CODE=${PIPESTATUS[0]}
 
 if [ $EXIT_CODE -ne 0 ]; then

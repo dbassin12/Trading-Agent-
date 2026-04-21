@@ -55,7 +55,10 @@ def test_validate_execution_guardrails_blocks_missing_required_execution_guards(
 def test_signal_consumer_loads_latest_signal_artifact(tmp_path: Path):
     from trading_agent.execution.signal_consumer import load_signal_for_execution
 
-    signal_path = tmp_path / "data" / "signals" / "latest_signal.json"
+    # Per-window routing: when expected_mode is passed without an explicit
+    # signal_path, the consumer reads `latest_signal.<mode>.json` so a stale
+    # sibling-window signal can't bleed in.
+    signal_path = tmp_path / "data" / "signals" / "latest_signal.premarket.json"
     signal_path.parent.mkdir(parents=True, exist_ok=True)
     signal_path.write_text(json.dumps(_signal_payload(), indent=2))
 
@@ -75,7 +78,7 @@ def test_signal_consumer_loads_latest_signal_artifact(tmp_path: Path):
 def test_signal_consumer_returns_refusal_for_stale_signal(tmp_path: Path):
     from trading_agent.execution.signal_consumer import load_signal_for_execution
 
-    signal_path = tmp_path / "data" / "signals" / "latest_signal.json"
+    signal_path = tmp_path / "data" / "signals" / "latest_signal.premarket.json"
     stale_generated_at = datetime(2026, 4, 13, 13, 0, tzinfo=timezone.utc)
     signal_path.parent.mkdir(parents=True, exist_ok=True)
     signal_path.write_text(json.dumps(_signal_payload(generated_at=stale_generated_at), indent=2))

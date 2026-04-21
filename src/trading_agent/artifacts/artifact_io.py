@@ -15,6 +15,20 @@ from trading_agent.artifacts.signal_schema import SIGNAL_REQUIRED_FIELDS
 
 _project_root = Path(__file__).resolve().parent.parent.parent.parent
 
+# Execution windows that get a per-window `latest_signal.<mode>.json` alias.
+# Scheduled executors read the alias for their own window exclusively, which
+# prevents a signal generated in one window from being served to another.
+# Regression fix for 2026-04-20 where a preclose NVDA-SELL signal was blocked
+# at the eod executor as mode_mismatch because it had leaked through the
+# shared latest_signal.json slot.
+SIGNAL_PER_WINDOW_MODES: frozenset[str] = frozenset({"premarket", "midday", "preclose", "eod"})
+
+
+def signal_alias_path_for_mode(mode: str, *, root_dir: Path | None = None) -> Path:
+    root = root_dir or _project_root
+    return root / "data" / "signals" / f"latest_signal.{mode}.json"
+
+
 _ARTIFACT_PATHS = {
     "signal": (Path("data/signals/latest_signal.json"), Path("data/signals/archive"), SIGNAL_REQUIRED_FIELDS, "generated_at"),
     "portfolio_review": (
@@ -76,7 +90,16 @@ def write_latest_artifact(kind: str, payload: dict[str, Any], *, root_dir: Path 
     validate_required_fields_exist(payload, required_fields)
     latest_path = _resolve_root(root_dir) / latest_rel
     latest_path.parent.mkdir(parents=True, exist_ok=True)
-    latest_path.write_text(json.dumps(payload, indent=2))
+    serialized = json.dumps(payload, indent=2)
+    latest_path.write_text(serialized)
+
+    if kind == "signal":
+        mode = payload.get("decision_window")
+        if mode in SIGNAL_PER_WINDOW_MODES:
+            alias_path = signal_alias_path_for_mode(mode, root_dir=root_dir)
+            alias_path.parent.mkdir(parents=True, exist_ok=True)
+            alias_path.write_text(serialized)
+
     return latest_path
 
 

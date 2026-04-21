@@ -31,7 +31,6 @@ from trading_agent.execution.result_writer import (
     record_execution_result,
 )
 from trading_agent.execution.signal_consumer import (
-    _DEFAULT_SIGNAL_PATH,
     load_signal_for_execution,
     load_signal_payload,
     resolve_signal_path,
@@ -598,7 +597,10 @@ if __name__ == "__main__":
         if len(args) >= 2 and args[0] == "--mode":
             expected_mode = args[1]
             args = args[2:]
-        path = Path(args[0]) if args else _DEFAULT_SIGNAL_PATH
+        # When no explicit path is passed, let the consumer auto-resolve the
+        # per-window signal file (latest_signal.<mode>.json) based on
+        # expected_mode. Explicit paths override for force-deploy and tests.
+        path: Path | None = Path(args[0]) if args else None
         print(json.dumps(execute_consensus_trade(path, expected_mode=expected_mode), indent=2, default=str))
     except Exception as exc:
         logger.exception("Consensus execution failed: %s", exc)

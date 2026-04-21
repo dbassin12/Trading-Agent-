@@ -218,9 +218,9 @@ class TestSignalMetadata:
     def test_signal_expiry_matches_window(self):
         decided_at = datetime(2026, 4, 13, 15, 55, tzinfo=timezone.utc)
         assert signal_expiry_for_mode(decided_at, "premarket") == decided_at + timedelta(minutes=50)
-        assert signal_expiry_for_mode(decided_at, "midday") == decided_at + timedelta(minutes=10)
-        assert signal_expiry_for_mode(decided_at, "preclose") == decided_at + timedelta(minutes=10)
-        assert signal_expiry_for_mode(decided_at, "eod") == decided_at + timedelta(minutes=3)
+        assert signal_expiry_for_mode(decided_at, "midday") == decided_at + timedelta(minutes=30)
+        assert signal_expiry_for_mode(decided_at, "preclose") == decided_at + timedelta(minutes=30)
+        assert signal_expiry_for_mode(decided_at, "eod") == decided_at + timedelta(minutes=30)
 
     def test_build_signal_metadata_includes_execution_lock_fields(self):
         decided_at = datetime(2026, 4, 13, 8, 45, tzinfo=timezone.utc)

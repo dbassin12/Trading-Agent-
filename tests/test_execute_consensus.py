@@ -1002,5 +1002,9 @@ def test_stage_8_executes_canonical_latest_signal_script_not_main_stub():
 
     assert 'python -m trading_agent.execute_consensus --mode "$DEBATE_MODE" "$SIGNALS_DIR/latest_signal.json"' in script
     assert "RUN_EXECUTION=\"${RUN_EXECUTION:-0}\"" in script
-    assert '"$SIGNALS_DIR/latest_signal.json"' in execute_script
+    # Execute-only path no longer passes an explicit signal path — the consumer
+    # auto-resolves to the per-window file (latest_signal.<mode>.json) so a
+    # signal written for one window can't be consumed by another.
+    assert 'python -m trading_agent.execute_consensus --mode "$EXECUTION_MODE"' in execute_script
+    assert '"$SIGNALS_DIR/latest_signal.json"' not in execute_script
     assert "python -m trading_agent.main" not in script

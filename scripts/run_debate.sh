@@ -6,6 +6,13 @@
 #           → Sage (multi-turn) → Scout rebuttal → consensus → scorekeeper
 set -euo pipefail
 
+# Cron runs with a minimal PATH (/usr/bin:/bin) that doesn't include homebrew.
+# `timeout`, `gtimeout`, `openclaw`, and `claude` all live under /opt/homebrew/bin
+# on Apple Silicon, so prepend it unconditionally. Without this line, the
+# timeout-bin check below fires `exit 1` under cron before any stage runs —
+# exactly what happened to the 2026-04-20 EOD debate.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
@@ -39,6 +46,8 @@ fi
 # on repeated calls inside a Claude Code session on 2026-04-17). Scrubbed
 # before every claude -p invocation so behavior is consistent whether run
 # under cron (clean env, no-op) or from inside a Claude Code session.
+# 2026-04-20: .zshrc no longer exports ANTHROPIC_API_KEY, so this is now
+# defense-in-depth — kept to prevent regression if the export is restored.
 CLAUDE_OAUTH_SCRUB=(
     env
     -u ANTHROPIC_API_KEY
