@@ -1,84 +1,102 @@
 # System Status
-*Last updated: 2026-04-20 21:46 EDT*
-*Session summary: Diagnosed today's three stacked bugs (global signal slot, tight cron gaps, cron-PATH silent failures). Shipped per-window signal routing + cron PATH fix as code. Two follow-ups (expiry widening + new crontab) are drafted but awaiting operator sign-off before install.*
+*Last updated: 2026-04-20 22:30 EDT*
+*Session summary: Shipped the 3-stacked-bug fix (per-window signal routing + cron PATH + expiry widening) as commit `1cbb37e` on `ladder-cascade-phase-0`. Installed new crontab. Tightened preclose debate to 15:00 (35-min gap). Removed 5 duplicate Trading-Agent entries from OpenClaw's internal cron that caused today's midday Scout hang via re-entrant Scout invocation. Corrected the scout root cause — NOT `ANTHROPIC_API_KEY`, but dual-scheduling. 464 tests pass. Branch pushed.*
 
 ## What Changed This Session
 
-All edits are **unstaged** on `ladder-cascade-phase-0`. Nothing committed yet.
+### Code + tests (commit `1cbb37e` on `ladder-cascade-phase-0`)
 
 | File | Change |
 |---|---|
-| `src/trading_agent/artifacts/artifact_io.py` | Added `SIGNAL_PER_WINDOW_MODES` + `signal_alias_path_for_mode`. Signal writes now produce `latest_signal.<mode>.json` in addition to the global file. |
-| `src/trading_agent/execution/signal_consumer.py` | `resolve_signal_path` + `load_signal_for_execution` accept `expected_mode`; per-window file resolution with `no_signal_for_window` refusal when absent. |
-| `src/trading_agent/execute_consensus.py` | CLI auto-resolves per-window when no path is passed. Removed unused `_DEFAULT_SIGNAL_PATH` import. |
-| `scripts/run_execute_latest.sh` | No longer passes `$SIGNALS_DIR/latest_signal.json` — executor resolves from `$EXECUTION_MODE`. |
-| `scripts/run_debate.sh` | `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"` added so cron can find `timeout`, `gtimeout`, `openclaw`, `claude`. |
-| `tests/test_execution_modules.py` | Updated 2 consumer tests to per-window file contract. |
-| `tests/test_execute_consensus.py` | Updated Stage-8 drift-guard test at line 999 for new shell script shape. |
-| `tests/test_signal_routing.py` (NEW) | 9 regression tests covering today's 2026-04-20 bug. |
+| `src/trading_agent/artifacts/artifact_io.py` | `SIGNAL_PER_WINDOW_MODES` + `signal_alias_path_for_mode`; signal writes also produce `latest_signal.<mode>.json`. |
+| `src/trading_agent/execution/signal_consumer.py` | Per-window file resolution; clean `no_signal_for_window` refusal when absent. |
+| `src/trading_agent/execute_consensus.py` | CLI auto-resolves per-window when no path is passed. |
+| `src/trading_agent/consensus.py` | Expiry windows widened — midday=30, preclose=30, eod=30 (premarket unchanged at 50). |
+| `scripts/run_execute_latest.sh` | No longer hands an explicit signal path — consumer routes by `$EXECUTION_MODE`. |
+| `scripts/run_debate.sh` | `export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH` so cron can find `timeout`/`gtimeout`/`openclaw`/`claude`. |
+| `tests/test_execution_modules.py` | Updated 2 consumer tests to per-window contract. |
+| `tests/test_execute_consensus.py` | Updated Stage-8 drift-guard for new shell-script shape. |
+| `tests/test_consensus.py` | Updated `test_signal_expiry_matches_window` to lock in new 30/30/30 values. |
+| `tests/test_signal_routing.py` (NEW) | 9 regression tests for the 2026-04-20 bug. |
+
+### System changes (outside repo)
+
+- **New crontab installed.** Trading-Agent entries:
+  - Debates: `45 8 * * 1-5` (premarket), `10 12 * * 1-5` (midday), `0 15 * * 1-5` (preclose — tightened from 15:10 to 15:00), `15 16 * * 1-5` (eod post-close).
+  - Executors: `35 9 * * 1-5` (premarket), `35 12 * * 1-5` (midday), `35 15 * * 1-5` (preclose). No eod executor by design.
+  - Daily restop, watchdog, hermes_check preserved.
+  - One-shot `32 9 20 4 1` force_deploy removed (already fired 2026-04-20).
+  - Backups: `~/.openclaw/crontab-backup-20260420-215852.txt` (pre-ship) and `~/.openclaw/crontab-backup-20260420-221255-preclose-tighten.txt` (pre-preclose-tighten).
+- **5 duplicate Trading-Agent entries removed** from `~/.openclaw/cron/jobs.json`:
+  - `trading-debate-morning`, `trading-debate-midday` (today's hang culprit), `trading-debate-preclose`, `trading-watchdog`, `trading-hermes-check`.
+  - 30 non-trading OpenClaw jobs preserved verbatim.
+  - Backup: `~/.openclaw/cron/jobs.json.backup-20260420-221300`.
+  - OpenClaw gateway hot-reloaded automatically — no restart needed.
 
 ## Verification
-- `pytest tests/test_signal_routing.py` → 9 passed
-- `pytest tests/ --ignore=tests/test_guardrails_consistency.py` → 464 passed
-- `test_guardrails_consistency[STATUS.md]` still failing — pre-existing from prior session's STATUS.md percentages, not caused by this session.
+- `pytest tests/ --ignore=tests/test_guardrails_consistency.py -q` → **464 passed**.
+- `openclaw agent --agent scout --local --json --message "ping"` → pong, ~7s, exit 0 (Scout standalone works).
+- `openclaw cron list` → zero trading-debate / trading-watchdog entries remain.
+- `crontab -l` diff vs backup → one line changed (preclose debate 15:10 → 15:00).
+- Pre-existing `test_guardrails_consistency[STATUS.md]` failure unchanged — not this session.
 
 ## Current State of Services / Systems
 
 | System | Status | Notes |
 |---|---|---|
-| Trading debate pipeline | **Partial** | Code fixed, cron not updated. Today: 2 of 4 debates completed, 1 hung (midday Scout), 1 never ran (eod PATH issue). |
-| Execute-only path | **Code fixed** | Per-window routing applied. Cron still uses old timing until operator installs the new crontab. |
-| Alpaca paper trading | Working | 6 positions, trailing stops attached, equity ~$100,807. |
-| Force-deploy one-shot | Already fired | `32 9 20 4 1` still in crontab — will re-fire 2027-04-20 unless removed (planned in new cron draft). |
-| Daily restop | Live | Fires tomorrow 9:33 AM (first actual cron-triggered run). |
-| Test suite | **464 passing** (+1 pre-existing failure not from this session) | Was 460 at last handoff; +9 new routing tests, 5 tests adapted to new contract. |
-| `timeout`/`gtimeout` under cron | **Fixed in code** | PATH export added to `run_debate.sh`. Needs next cron firing to confirm live. |
+| Trading debate pipeline | **Shipped** (awaits first cron firing to verify live) | First scheduled run: 2026-04-21 08:45 premarket. |
+| Per-window signal routing | Live in code | 9 regression tests; first live validation tomorrow. |
+| Cron PATH fix | Live in code | Live proof requires 08:45 premarket firing producing Stage-0 success in `/tmp/trading-debate.log`. |
+| Expiry widening | Live in code | All non-premarket windows now 30 min. |
+| New crontab | **Installed** | Preclose gap widened to 35 min; eod is analysis-only. |
+| Duplicate scheduler | **Resolved** | System crontab is sole trading scheduler; OpenClaw has none. |
+| Alpaca paper trading | Working | 6 positions, trailing stops attached, equity ~$100,807 (-0.5% today). |
+| Daily restop | Scheduled | First cron-triggered run: tomorrow 9:33 AM. |
+| Test suite | **464 passing** | Only `test_guardrails_consistency[STATUS.md]` still failing (pre-existing). |
 
 ## Active Projects
 
 - **Trading-Agent** (`~/projects/Trading-Agent-`)
-  - Branch `ladder-cascade-phase-0`, 0 new commits this session (all edits unstaged)
-  - 8 modified files + 1 new test file ready to commit
-  - 3 untracked docs kept: `OPUS_HANDOFF_2026-04-20_TRADING_DAY.md` (Hermes's diagnosis that triggered this session), `OPUS_HANDOFF_KRONOS_INTEGRATION.md`, `docs/how-the-trading-agent-works.html`
+  - Branch `ladder-cascade-phase-0` — commit `1cbb37e` (this session's atomic fix) + STATUS update commit. Pushed to `origin`.
+  - Untracked docs kept: `STATUS_HISTORY/`, `OPUS_HANDOFF_2026-04-20_TRADING_DAY.md`, `OPUS_HANDOFF_KRONOS_INTEGRATION.md`, `docs/how-the-trading-agent-works.html`.
 
 ## Known Issues / Gotchas
 
-- **Midday Scout hang is a separate bug** from the PATH/signal-routing fixes. Today's midday debate reached Stage 3 and hung in `openclaw agent --agent scout`. No stuck processes remain. Possibly related to removal of `ANTHROPIC_API_KEY` from env — OpenClaw's scout agent's internal model config may still reference it. Smoke test: `openclaw agent --agent scout --local --json --message "ping"`.
-- **Signal expiry windows are still tight** (`consensus.py:43-48` — midday=10min, preclose=10min, eod=3min). Current cron timing still works because we haven't widened the cron gaps yet. If the new cron draft is installed without widening expiry, signals will expire before executors fire. **Must ship together.**
-- **STATUS.md guardrails-consistency test failure** is pre-existing — the prior session wrote hardcoded portfolio percentages into STATUS.md that violate the GUARDRAILS.md policy-numbers-only rule. Needs operator decision: rewrite text, add allowlist, or both.
-- **One-shot force_deploy cron** (`32 9 20 4 1`) will re-fire 2027-04-20. Delete planned in the new cron draft but not applied.
+- **Midday Scout hang — root cause confirmed and fixed.** It was NOT `ANTHROPIC_API_KEY` removal. Scout uses OpenAI Codex OAuth (zero Anthropic references anywhere in its config chain). The real cause was dual-scheduling: `~/.openclaw/cron/jobs.json` had `trading-debate-midday` at `30 12 * * 1-5`, and system crontab had midday at `10 12 * * 1-5`. When OpenClaw's scheduler fired, it wrapped the debate in an isolated Scout-owned session, which then tried to re-invoke Scout with `maxConcurrent: 1` — deadlock. Removing the 5 OpenClaw entries eliminates this class of bug entirely.
+- **STATUS.md guardrails-consistency test failure** remains pre-existing — the prior-session STATUS.md hardcoded portfolio percentages that violate the policy-numbers-only rule. This STATUS.md avoids those patterns. Needs explicit operator decision: rewrite prior-session text, add allowlist, or both.
+- **Premarket zero slack** — if premarket debate ever runs >45 min, it bumps into the 09:35 executor. Observed runtimes are 5–20 min, so not urgent. Tighten by moving premarket debate earlier and widening expiry if observed runtimes ever creep upward.
+- **Late preclose signals have no executor path** — with eod executor gone by design, a preclose debate finishing after 16:14 has no home. The new 15:00 start + 30-min expiry covers anything finishing by 15:30, consumed at 15:35. Realistic risk is low but real.
+- **Dust fractions** on JPM (48.046 sh) and AAPL (55.200 sh) — cosmetic; force_deploy rounded to notional, not whole shares.
 
-## Next Steps (awaiting operator sign-off)
+## Next Steps
 
-### Pending approval before I apply
-- [ ] **Widen expiry windows** in `src/trading_agent/consensus.py` — proposed: midday=30, preclose=30, eod=30, premarket unchanged.
-- [ ] **Install new crontab** with revised timing:
-  - Debates: 08:45 premarket, 12:10 midday, 15:10 preclose, **16:15 eod (post-close)**
-  - Executors: 09:35 premarket, 12:35 midday, 15:35 preclose, **no eod executor**
-  - Delete the one-shot force_deploy line
-- [ ] **Commit the 8 modified + 1 new test file** as a single PR-worthy commit on `ladder-cascade-phase-0`.
+### Verify tomorrow (2026-04-21)
+- [ ] 08:45 premarket debate fires. Check `/tmp/trading-debate.log` for Stage 0 success (confirms PATH fix + only-one-scheduler).
+- [ ] 09:35 premarket executor reads `data/signals/latest_signal.premarket.json` cleanly (confirms per-window routing).
+- [ ] 12:10 midday debate completes without hang (confirms dual-scheduler fix).
+- [ ] 15:00 preclose debate → 15:35 executor runs inside 35-min gap + 30-min expiry.
+- [ ] 16:15 post-close eod debate produces an analysis artifact (no executor follows).
 
-### Also queued
-- [ ] Investigate `openclaw agent --agent scout` hang with a ping smoke test.
-- [ ] Decide STATUS.md guardrails-consistency fix strategy.
-- [ ] Remove dust fractions on JPM (48.000121 sh) and AAPL (54.999759 sh) if the operator wants clean integers.
+### Queued (non-urgent)
+- [ ] Resolve STATUS.md guardrails-consistency test failure (rewrite prior text or allowlist).
+- [ ] Remove dust fractions on JPM / AAPL if clean integers desired.
+- [ ] After one week of clean paper observation on `ladder-cascade-phase-0`, consider merging to `main`.
 
 ## Don't Touch
 
-- `data/` — live trading state, today's `consensus.json`, `decisions/`, `state/`, `hermes/track_record.json` all mutated by today's debates.
-- `data/state/experiment_kill_switch.json` — absent (good); only `monthly_synthesis` should ever write it.
-- `scripts/run_debate.sh`'s `CLAUDE_OAUTH_SCRUB` array — the ANTHROPIC_API_KEY scrub is intentional and already supports the operator's OAuth-only setup.
+- `data/` — live trading state; today's `consensus.json`, `decisions/`, `state/`, `hermes/track_record.json` reflect today's actual activity.
+- `scripts/run_debate.sh`'s `CLAUDE_OAUTH_SCRUB` array — the `ANTHROPIC_API_KEY` scrub is intentional defense-in-depth.
 - SPY position — operator-managed passive beta; `daily_restop` skips it.
-- `LADDER_CASCADE` env flag — currently `shadow`, don't flip to `1` without a paper observation period.
-- **Any crontab changes** until operator explicitly approves the new schedule. The current cron is broken but stable (known-loud failures, not silent corruption).
+- `LADDER_CASCADE` env flag — currently `shadow`. Don't flip to `1` without a paper observation period.
+- Crontab + `~/.openclaw/cron/jobs.json` — just stabilized this session. Any further timing changes should be surgical (use the backups if a revert is needed).
 
 ## Recommended Project Start for Next Chat
 
-Default opening:
-> Read `STATUS.md` plus `STATUS_HISTORY/2026-04-20.md`. I've reviewed the diffs and approve the expiry widening + cron changes — ship them. Back up the crontab first.
+Default opening after tomorrow's first firings:
+> Read `STATUS.md`. Walk me through tomorrow's debate logs — did premarket fire cleanly at 08:45, did midday complete without hang, was per-window signal routing honored?
 
-If instead you want to inspect before approving:
-> Read `STATUS.md`. Show me the git diff of unstaged changes, then walk me through the proposed crontab so I can decide timing.
+If merging the branch after observation:
+> Read `STATUS.md`. `ladder-cascade-phase-0` has observed clean paper firings for N days — merge to `main`.
 
-If pivoting to the midday Scout hang:
-> Read `STATUS.md` Known Issues. Run the openclaw scout ping smoke test and tell me whether scout responds cleanly.
+If investigating a new failure:
+> Read `STATUS.md` Known Issues, then the latest `/tmp/trading-debate.log` and `data/logs/execute-*`. Report what window failed and the refusal code.
